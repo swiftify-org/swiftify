@@ -135,6 +135,7 @@ LibraryStore::LibraryStore(SpotifySession *session, Settings *settings, ErrorCen
     , m_playlistSongs(new SongListModel(this))
     , m_displayedPlaylistSongs(new SongListModel(this))
     , m_savedSongs(new SongListModel(this))
+    , m_displayedSavedSongs(new SongListModel(this))
     , m_recentlyPlayed(new SongListModel(this))
     , m_recommendedArtists(new ArtistListModel(this))
     , m_recommendedAlbums(new AlbumListModel(this))
@@ -331,20 +332,25 @@ void LibraryStore::setSongs(const QList<Song> &songs)
     refreshDisplayedSongs();
 }
 
-void LibraryStore::refreshDisplayedSongs()
+static QList<Song> filterSongsByQuery(const QList<Song> &songs, const QString &rawQuery)
 {
-    const QString query = m_playlistFilterQuery.trimmed();
-    QList<Song> shown;
+    const QString query = rawQuery.trimmed();
     if (query.isEmpty()) {
-        shown = m_songs;
-    } else {
-        for (const Song &song : m_songs) {
-            if (song.name.contains(query, Qt::CaseInsensitive) || song.artists.contains(query, Qt::CaseInsensitive)
-                || song.albumName.contains(query, Qt::CaseInsensitive)) {
-                shown.append(song);
-            }
+        return songs;
+    }
+    QList<Song> shown;
+    for (const Song &song : songs) {
+        if (song.name.contains(query, Qt::CaseInsensitive) || song.artists.contains(query, Qt::CaseInsensitive)
+            || song.albumName.contains(query, Qt::CaseInsensitive)) {
+            shown.append(song);
         }
     }
+    return shown;
+}
+
+void LibraryStore::refreshDisplayedSongs()
+{
+    QList<Song> shown = filterSongsByQuery(m_songs, m_playlistFilterQuery);
 
     QCollator collator;
     collator.setCaseSensitivity(Qt::CaseInsensitive);
@@ -403,6 +409,21 @@ void LibraryStore::refreshDisplayedSongs()
         break;
     }
     m_displayedPlaylistSongs->setSongs(shown);
+}
+
+void LibraryStore::refreshDisplayedSavedSongs()
+{
+    m_displayedSavedSongs->setSongs(filterSongsByQuery(m_savedSongs->songs(), m_savedSongsFilterQuery));
+}
+
+void LibraryStore::setSavedSongsFilterQuery(const QString &query)
+{
+    if (m_savedSongsFilterQuery == query) {
+        return;
+    }
+    m_savedSongsFilterQuery = query;
+    refreshDisplayedSavedSongs();
+    emit savedSongsFilterChanged();
 }
 
 void LibraryStore::setPlaylistFilterQuery(const QString &query)
@@ -578,12 +599,18 @@ void LibraryStore::showSearch()
 void LibraryStore::showSavedSongs()
 {
     cancelDetailLoads();
+    if (!m_savedSongsFilterQuery.isEmpty()) {
+        m_savedSongsFilterQuery.clear();
+        refreshDisplayedSavedSongs();
+        emit savedSongsFilterChanged();
+    }
     navigate({Page::Songs});
     if (!m_hasLoadedSavedSongs) {
         // what was loaded last time shows while the list is fetched again
         if (m_savedSongs->count() == 0) {
             if (const std::optional<QList<Song>> stored = m_songListCache.load(kSavedSongsCacheKey)) {
                 m_savedSongs->setSongs(*stored);
+                refreshDisplayedSavedSongs();
             }
         }
         detach(loadSavedSongs());
@@ -1050,6 +1077,7 @@ void LibraryStore::toggleSaved(const Song &song)
         m_savedUris.remove(song.uri);
         m_savedSongs->removeAll([&](const Song &item) { return item.uri == song.uri; });
     }
+    refreshDisplayedSavedSongs();
     adjustSavedSongTotal(shouldSave ? 1 : -1);
     ++m_savedRevision;
     emit savedChanged();
@@ -1073,6 +1101,7 @@ QCoro::Task<> LibraryStore::runToggleSaved(Song song, bool shouldSave, quint64 g
             updated.prepend(song);
             m_savedSongs->setSongs(updated);
         }
+        refreshDisplayedSavedSongs();
         adjustSavedSongTotal(shouldSave ? -1 : 1);
         ++m_savedRevision;
         emit savedChanged();
@@ -1225,6 +1254,7 @@ QCoro::Task<> LibraryStore::loadSavedSongs()
                 }
             }
             m_savedSongs->setSongs(merged);
+            refreshDisplayedSavedSongs();
             m_songListCache.save(kSavedSongsCacheKey, loaded);
             for (const Song &song : merged) {
                 m_savedUris.insert(song.uri);
@@ -1717,6 +1747,8 @@ void LibraryStore::reset()
     m_openedAlbums.clear();
     m_openedArtists.clear();
     m_savedSongs->clear();
+    m_displayedSavedSongs->clear();
+    m_savedSongsFilterQuery.clear();
     m_recentlyPlayed->clear();
     m_recommendedAlbums->setItems({});
     m_recommendedArtists->setItems({});

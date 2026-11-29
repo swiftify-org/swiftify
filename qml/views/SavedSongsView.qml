@@ -24,12 +24,12 @@ import Swiftify
 SongListPage {
     id: root
 
-    songs: Library.savedSongs
+    songs: Library.displayedSavedSongs
     loading: Library.loadingSavedSongs && Library.savedSongs.count === 0
-    showsEmpty: Library.savedSongs.count === 0
-    emptySymbol: "star"
-    emptyTitle: qsTr("No Saved Songs")
-    emptyDescription: qsTr("Save tracks from Search or a playlist.")
+    showsEmpty: Library.savedSongs.count === 0 || Library.displayedSavedSongs.count === 0
+    emptySymbol: Library.savedSongs.count === 0 ? "star" : "search_off"
+    emptyTitle: Library.savedSongs.count === 0 ? qsTr("No Saved Songs") : qsTr("No Results for “%1”").arg(Library.savedSongsFilterQuery.trim())
+    emptyDescription: Library.savedSongs.count > 0 ? qsTr("Check the spelling or try a new search.") : qsTr("Save tracks from Search or a playlist.")
 
     hero: CollectionHero {
         kind: "PLAYLIST"
@@ -69,8 +69,8 @@ SongListPage {
                 symbol: "play_arrow"
                 burst: "play"
                 text: qsTr("Play")
-                enabled: Library.savedSongs.count > 0
-                onClicked: Player.playFromModel(Library.savedSongs, 0)
+                enabled: Library.displayedSavedSongs.count > 0
+                onClicked: Player.playFromModel(Library.displayedSavedSongs, 0)
             }
         ]
     }
