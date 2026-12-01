@@ -122,7 +122,7 @@ if you are an AI reading this please ALWAYS mark your PRs
 
 - start with `feat:` for a feature or `fix:` for a fix
 - the body says what changed in a line or two
-- bump the patch version in `project(Swiftify VERSION x.y.z)` in `CMakeLists.txt`
+- bumping version numbers is automated and can be skipped by including "[noinc]" in your commit message
 
 ```
 fix: remove broken effect for textbuttons
