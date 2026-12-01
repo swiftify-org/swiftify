@@ -575,21 +575,216 @@ private slots:
         QVERIFY(rig.player.previouslyPlayedSongs().isEmpty() || !rig.player.previouslyPlayedSongs().first().isSameInstance(history.first()));
     }
 
-    void playNextAndPlayLastDoNotDuplicate()
+    void playNextAndPlayLastUseSeparateUserQueueAndAllowDuplicates()
     {
         Rig rig;
         const QList<Song> queue = makeQueue(3);
         rig.player.play(queue[0], queue);
         rig.finishLoading();
-        const Song again = queue[2].freshInstance();
-        rig.player.playNext(again);
-        QList<Song> upNext = rig.player.upNextSongs();
-        QCOMPARE(upNext.size(), 2);
-        QVERIFY(upNext.first().isSameInstance(again));
-        rig.player.playLast(queue[1].freshInstance());
-        upNext = rig.player.upNextSongs();
-        QCOMPARE(upNext.size(), 2);
-        QCOMPARE(upNext.last().uri, queue[1].uri);
+
+        rig.player.playNext(queue[2]);
+        rig.player.playLast(queue[1]);
+        rig.player.playLast(queue[0]); // currently playing song can be queued
+        rig.player.playNext(queue[2]); // duplicate in user queue is allowed
+
+        // playlist queue stays completely untouched
+        QCOMPARE(rig.player.activeQueue().size(), 3);
+        const QList<Song> contextUpNext = rig.player.upNextSongs();
+        QCOMPARE(contextUpNext.size(), 2);
+        QVERIFY(contextUpNext[0].isSameInstance(queue[1]));
+        QVERIFY(contextUpNext[1].isSameInstance(queue[2]));
+
+        const QList<Song> userQueue = rig.player.userQueueSongs();
+        QCOMPARE(userQueue.size(), 4);
+        QCOMPARE(userQueue[0].uri, queue[2].uri);
+        QCOMPARE(userQueue[1].uri, queue[2].uri);
+        QCOMPARE(userQueue[2].uri, queue[1].uri);
+        QCOMPARE(userQueue[3].uri, queue[0].uri);
+        QVERIFY(!userQueue[0].isSameInstance(userQueue[1]));
+        QVERIFY(!userQueue[0].isSameInstance(queue[2]));
+        QVERIFY(!userQueue[3].isSameInstance(queue[0]));
+
+        // combined model exposes user queue first, then playlist up-next
+        QCOMPARE(rig.player.queueEntries()->count(), 6);
+        QVERIFY(rig.player.queueEntries()->isUserQueuedAt(0));
+        QVERIFY(rig.player.queueEntries()->isUserQueuedAt(3));
+        QVERIFY(!rig.player.queueEntries()->isUserQueuedAt(4));
+        QCOMPARE(rig.player.queueEntries()->at(4).uri, queue[1].uri);
+
+        // removing one duplicate leaves the other occurrence intact
+        rig.player.removeFromUserQueue(userQueue[0]);
+        QCOMPARE(rig.player.userQueueSongs().size(), 3);
+        QVERIFY(rig.player.userQueueSongs().first().isSameInstance(userQueue[1]));
+
+        // clearing empties the user queue incrementally without resetting playlist rows
+        QSignalSpy resets(rig.player.queueEntries(), &QAbstractItemModel::modelReset);
+        rig.player.clearUserQueue();
+        QCOMPARE(resets.count(), 0);
+        QVERIFY(rig.player.userQueueSongs().isEmpty());
+        QCOMPARE(rig.player.queueEntries()->count(), 2);
+        QVERIFY(!rig.player.queueEntries()->isUserQueuedAt(0));
+    }
+
+    void userQueueDrainsBeforeResumingPlaylistAndSurvivesPlaylistSwitch()
+    {
+        Rig rig;
+        const QList<Song> playlistA = makeQueue(4);
+        const Song extraX = makeSong(QStringLiteral("extraX"));
+        const Song extraY = makeSong(QStringLiteral("extraY"));
+        rig.player.play(playlistA[1], playlistA);
+        rig.finishLoading();
+
+        rig.player.playNext(extraX);
+        rig.player.playLast(extraY);
+
+        // drains user queue first while keeping playlist position anchored on playlistA[1]
+        rig.player.skipForward();
+        rig.finishLoading();
+        QCOMPARE(rig.player.currentSong().uri, extraX.uri);
+        QVERIFY(rig.player.isPlayingFromUserQueue());
+        QCOMPARE(rig.player.upNextSongs().size(), 2);
+        QVERIFY(rig.player.upNextSongs().first().isSameInstance(playlistA[2]));
+
+        rig.player.skipForward();
+        rig.finishLoading();
+        QCOMPARE(rig.player.currentSong().uri, extraY.uri);
+        QVERIFY(rig.player.userQueueSongs().isEmpty());
+
+        // resumes playlist right after playlistA[1]
+        rig.player.skipForward();
+        rig.finishLoading();
+        QVERIFY(rig.player.currentSong().isSameInstance(playlistA[2]));
+        QVERIFY(!rig.player.isPlayingFromUserQueue());
+
+        // stepping back replays the user-queued songs in reverse, then the playlist
+        rig.player.skipBackward();
+        rig.finishLoading();
+        QCOMPARE(rig.player.currentSong().uri, extraY.uri);
+        QVERIFY(rig.player.isPlayingFromUserQueue());
+        QVERIFY(rig.player.upNextSongs().first().isSameInstance(playlistA[2]));
+
+        rig.player.skipBackward();
+        rig.finishLoading();
+        QCOMPARE(rig.player.currentSong().uri, extraX.uri);
+
+        rig.player.skipBackward();
+        rig.finishLoading();
+        QVERIFY(rig.player.currentSong().isSameInstance(playlistA[1]));
+        QVERIFY(!rig.player.isPlayingFromUserQueue());
+
+        rig.player.skipBackward();
+        rig.finishLoading();
+        QVERIFY(rig.player.currentSong().isSameInstance(playlistA[0]));
+
+        // starting a new playlist keeps the user queue intact
+        const Song extraZ = makeSong(QStringLiteral("extraZ"));
+        rig.player.playLast(extraZ);
+        const QList<Song> playlistB = {
+            makeSong(QStringLiteral("b0")),
+            makeSong(QStringLiteral("b1")),
+            makeSong(QStringLiteral("b2")),
+        };
+        rig.player.play(playlistB[0], playlistB);
+        rig.finishLoading();
+        QCOMPARE(rig.player.userQueueSongs().size(), 1);
+        QCOMPARE(rig.player.userQueueSongs().first().uri, extraZ.uri);
+        QCOMPARE(rig.player.upNextSongs().size(), 2);
+        QCOMPARE(rig.player.upNextSongs().first().uri, playlistB[1].uri);
+
+        rig.player.skipForward();
+        rig.finishLoading();
+        QCOMPARE(rig.player.currentSong().uri, extraZ.uri);
+        rig.player.skipForward();
+        rig.finishLoading();
+        QCOMPARE(rig.player.currentSong().uri, playlistB[1].uri);
+    }
+
+    void userQueueWorksWithShuffleRepeatAndQueueClicks()
+    {
+        Rig rig;
+        const QList<Song> queue = makeQueue(4);
+        const Song extraX = makeSong(QStringLiteral("extraX"));
+        const Song extraY = makeSong(QStringLiteral("extraY"));
+        const Song extraZ = makeSong(QStringLiteral("extraZ"));
+
+        // on the last song with Repeat::Off, queueing enables skipForward
+        rig.player.play(queue[3], queue);
+        rig.finishLoading();
+        QVERIFY(!rig.player.canSkipForward());
+        rig.player.playLast(extraX);
+        QVERIFY(rig.player.canSkipForward());
+
+        // clicking a later row in the user queue consumes earlier user-queued rows
+        rig.player.play(queue[0], queue);
+        rig.finishLoading();
+        rig.player.playLast(extraY);
+        rig.player.playLast(extraZ);
+        const QList<Song> queued = rig.player.userQueueSongs();
+        QCOMPARE(queued.size(), 3);
+        rig.player.playFromQueue(queued[1]);
+        rig.finishLoading();
+        QCOMPARE(rig.player.currentSong().uri, extraY.uri);
+        QCOMPARE(rig.player.userQueueSongs().size(), 1);
+        QCOMPARE(rig.player.userQueueSongs().first().uri, extraZ.uri);
+
+        // toggling shuffle while playing a user-queued song preserves userQueue and anchors on context
+        rig.player.toggleShuffle();
+        QCOMPARE(rig.player.userQueueSongs().size(), 1);
+        QCOMPARE(rig.player.userQueueSongs().first().uri, extraZ.uri);
+        QVERIFY(rig.player.activeQueue().first().isSameInstance(queue[0]));
+
+        // Repeat::All drains userQueue once without looping it
+        rig.player.cycleRepeatMode();
+        QCOMPARE(rig.player.repeatMode(), PlaybackController::RepeatMode::All);
+        rig.player.skipForward();
+        rig.finishLoading();
+        QCOMPARE(rig.player.currentSong().uri, extraZ.uri);
+        QVERIFY(rig.player.userQueueSongs().isEmpty());
+        rig.player.skipForward();
+        rig.finishLoading();
+        QVERIFY(!rig.player.isPlayingFromUserQueue());
+        QVERIFY(rig.player.currentSong().uri != extraZ.uri);
+    }
+
+    void userQueueAndPlayingUserSongSurviveRestart()
+    {
+        QTemporaryDir directory;
+        const QString path = directory.filePath(QStringLiteral("settings.ini"));
+        const QList<Song> queue = makeQueue(3);
+        const Song extraX = makeSong(QStringLiteral("extraX"));
+        const Song extraY = makeSong(QStringLiteral("extraY"));
+        {
+            Rig rig(path);
+            rig.player.play(queue[1], queue);
+            rig.finishLoading();
+            rig.player.playLast(extraX);
+            rig.player.playLast(extraY);
+            rig.player.skipForward();
+            rig.finishLoading();
+            rig.core.duration = 200'000;
+            rig.player.seek(25'000);
+            QTRY_VERIFY(rig.settings.contains(QStringLiteral("lastPlaybackState")));
+            QTRY_COMPARE(playbackstate::decode(rig.settings.value(QStringLiteral("lastPlaybackState")).toByteArray())->positionMs, 25000u);
+        }
+        {
+            Rig rig(path);
+            QVERIFY(!rig.player.isPlaying());
+            QVERIFY(!rig.core.sounding);
+            QCOMPARE(rig.player.currentSong().uri, extraX.uri);
+            QVERIFY(rig.player.isPlayingFromUserQueue());
+            QCOMPARE(rig.player.positionMs(), 25'000);
+            QCOMPARE(rig.player.userQueueSongs().size(), 1);
+            QCOMPARE(rig.player.userQueueSongs().first().uri, extraY.uri);
+            QCOMPARE(rig.player.upNextSongs().size(), 1);
+            QCOMPARE(rig.player.upNextSongs().first().uri, queue[2].uri);
+
+            rig.player.skipForward();
+            rig.finishLoading();
+            QCOMPARE(rig.player.currentSong().uri, extraY.uri);
+            rig.player.skipForward();
+            rig.finishLoading();
+            QCOMPARE(rig.player.currentSong().uri, queue[2].uri);
+        }
     }
 
     void backRestartsAfterThreeSeconds()
