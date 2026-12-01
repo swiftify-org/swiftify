@@ -187,8 +187,8 @@ ApplicationWindow {
 
     Connections {
         target: SongMenus
-        function onRequested(song: song, allowsPlaylistRemoval: bool, anchor: Item) {
-            songMenu.openFor(song, allowsPlaylistRemoval, anchor)
+        function onRequested(song: song, allowsPlaylistRemoval: bool, allowsQueueRemoval: bool, anchor: Item) {
+            songMenu.openFor(song, allowsPlaylistRemoval, allowsQueueRemoval, anchor)
         }
     }
 

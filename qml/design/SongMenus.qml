@@ -23,13 +23,17 @@ import Swiftify
 
 // opens the one song options menu the window keeps, from any row, card or button.
 QtObject {
-    signal requested(song song, bool allowsPlaylistRemoval, Item anchor)
+    signal requested(song song, bool allowsPlaylistRemoval, bool allowsQueueRemoval, Item anchor)
 
     function open(song: song, allowsPlaylistRemoval: bool) {
-        requested(song, allowsPlaylistRemoval, null)
+        requested(song, allowsPlaylistRemoval, false, null)
     }
 
     function openAt(song: song, allowsPlaylistRemoval: bool, anchor: Item) {
-        requested(song, allowsPlaylistRemoval, anchor)
+        requested(song, allowsPlaylistRemoval, false, anchor)
+    }
+
+    function openFromQueue(song: song, allowsQueueRemoval: bool) {
+        requested(song, false, allowsQueueRemoval, null)
     }
 }

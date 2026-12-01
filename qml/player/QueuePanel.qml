@@ -21,12 +21,16 @@ import QtQuick
 import QtQuick.Controls.Basic
 import Swiftify
 
-// Playing Next (QueuePanel): the current song, then what follows. clicking a
-// row jumps to it.
+// Playing Next (QueuePanel): the current song, the user queue, then what
+// follows from the playlist. clicking a row jumps to it.
 Item {
     id: root
 
     property MaterialScheme scheme: Appearance.colors
+
+    HoverHandler {
+        id: panelHover
+    }
 
     StyledText {
         id: header
@@ -46,7 +50,7 @@ Item {
         rightMargin: 12
         bottomMargin: 20
         clip: true
-        model: Player.upNext
+        model: Player.queueEntries
         spacing: 2
         reuseItems: true
         ScrollBar.vertical: StyledScrollBar {}
@@ -56,6 +60,7 @@ Item {
         header: Column {
             width: list.width - list.leftMargin - list.rightMargin
             spacing: 8
+            bottomPadding: Player.hasSong ? 6 : 0
 
             StyledText {
                 Reveal.shown: Player.hasSong
@@ -72,22 +77,73 @@ Item {
                 current: true
                 scheme: root.scheme
             }
+        }
+
+        section.property: "section"
+        section.delegate: Item {
+            id: sectionRow
+
+            required property string section
+            readonly property bool isQueue: section === "queue"
+
+            width: list.width - list.leftMargin - list.rightMargin
+            height: 30
+
             StyledText {
-                Reveal.shown: Player.upNext.count > 0
-                leftPadding: 6
-                topPadding: 8
-                bottomPadding: 2
-                text: qsTr("Up Next")
+                anchors.left: parent.left
+                anchors.leftMargin: 6
+                anchors.right: clearWrap.visible ? clearWrap.left : parent.right
+                anchors.rightMargin: clearWrap.visible ? 8 : 0
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: 2
+                text: sectionRow.isQueue ? qsTr("Next in Queue") : qsTr("Up Next")
+                elide: Text.ElideRight
                 font.pixelSize: Appearance.fontSize.smaller
                 font.weight: Font.Bold
                 color: root.scheme.onSurfaceVariant
+            }
+
+            Item {
+                id: clearWrap
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: 2
+                width: clearButton.implicitWidth
+                height: clearButton.implicitHeight
+                Reveal.shown: sectionRow.isQueue && panelHover.hovered
+
+                RippleButton {
+                    id: clearButton
+                    scheme: root.scheme
+                    buttonRadius: Appearance.rounding.full
+                    topPadding: 0
+                    bottomPadding: 0
+                    leftPadding: 10
+                    rightPadding: 10
+                    implicitHeight: 24
+                    backgroundItem.implicitHeight: 24
+                    colBackground: "transparent"
+                    colBackgroundHover: Qt.rgba(root.scheme.primary.r, root.scheme.primary.g, root.scheme.primary.b, 0.08)
+                    colRipple: Qt.rgba(root.scheme.primary.r, root.scheme.primary.g, root.scheme.primary.b, 0.14)
+                    onClicked: Player.clearUserQueue()
+
+                    contentItem: StyledText {
+                        text: qsTr("Clear")
+                        font.pixelSize: Appearance.fontSize.smaller
+                        font.weight: Font.DemiBold
+                        color: root.scheme.primary
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
             }
         }
 
         delegate: QueueRow {
             required property int index
             width: list.width - list.leftMargin - list.rightMargin
-            song: Player.upNext.at(index)
+            song: Player.queueEntries.at(index)
+            inUserQueue: Player.queueEntries.isUserQueuedAt(index)
             scheme: root.scheme
             onClicked: Player.playFromQueue(song)
         }
@@ -97,7 +153,7 @@ Item {
         anchors.centerIn: parent
         anchors.verticalCenterOffset: 40
         width: parent.width - 32
-        Reveal.shown: Player.upNext.count === 0
+        Reveal.shown: Player.queueEntries.count === 0
         symbol: "queue_music"
         title: qsTr("Queue Empty")
         description: UiState.catchphrase

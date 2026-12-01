@@ -26,6 +26,7 @@ T.AbstractButton {
 
     property song song
     property bool current: false
+    property bool inUserQueue: false
     property MaterialScheme scheme: Appearance.colors
 
     implicitHeight: 54
@@ -82,5 +83,10 @@ T.AbstractButton {
 
     HoverHandler {
         cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+    }
+
+    TapHandler {
+        acceptedButtons: Qt.RightButton
+        onTapped: SongMenus.openFromQueue(root.song, root.inUserQueue)
     }
 }
