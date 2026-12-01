@@ -219,7 +219,7 @@ private slots:
         QVERIFY(!playbackstate::decode(QByteArrayLiteral("bad JSON")));
         QVERIFY(!playbackstate::decode(QByteArrayLiteral("{\"version\":99}")));
         const auto songs = makeQueue(2600);
-        const auto bytes = playbackstate::encode(songs, {}, {}, songs[2400], 900000, 200000, false, 0);
+        const auto bytes = playbackstate::encode(songs, {}, {}, {}, songs[2400], songs[2400], false, 900000, 200000, false, 0);
         const auto snapshot = playbackstate::decode(bytes);
         QVERIFY(snapshot);
         QVERIFY(snapshot->queue.size() <= playbackstate::maximumQueue);
@@ -233,7 +233,7 @@ private slots:
         QVERIFY(!playbackstate::decode(QJsonDocument(object).toJson()));
         Song debug;
         debug.uri = QString::fromLatin1(PlaybackController::kLoadingTestUri);
-        QVERIFY(playbackstate::encode({debug}, {}, {}, debug, 0, 0, false, 0).isEmpty());
+        QVERIFY(playbackstate::encode({debug}, {}, {}, {}, debug, debug, false, 0, 0, false, 0).isEmpty());
     }
 
     void playingASongLoadsItAndStartsIt()

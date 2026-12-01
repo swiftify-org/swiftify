@@ -29,8 +29,10 @@ constexpr int maximumQueue = 2000;
 struct Snapshot {
     QList<Song> queue;
     QList<Song> shuffled;
+    QList<Song> userQueue;
     QList<Song> history;
     int currentIndex = -1;
+    std::optional<Song> currentSong;
     quint32 positionMs = 0;
     quint32 durationMs = 0;
     bool shuffle = false;
@@ -39,7 +41,9 @@ struct Snapshot {
 
 // The index identifies an occurrence, not a URI: duplicates are legitimate.
 QByteArray encode(const QList<Song> &queue, const QList<Song> &shuffled,
-                  const QList<Song> &history, const Song &current,
+                  const QList<Song> &userQueue, const QList<Song> &history,
+                  const Song &current, const std::optional<Song> &contextSong,
+                  bool playingFromUserQueue,
                   quint32 positionMs, quint32 durationMs, bool shuffle, int repeat);
 std::optional<Snapshot> decode(const QByteArray &bytes);
 

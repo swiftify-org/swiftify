@@ -63,6 +63,8 @@ PlaybackController::PlaybackController(PlaybackCore *core, SpotifySession *sessi
     , m_settings(settings)
     , m_errors(errors)
     , m_upNext(new SongListModel(this))
+    , m_userQueueModel(new SongListModel(this))
+    , m_queueEntries(new QueueListModel(this))
     , m_previouslyPlayed(new SongListModel(this))
     , m_lyricsModel(new LyricsModel(this))
 {
@@ -139,18 +141,25 @@ void PlaybackController::restorePlaybackState()
     if (!state) return;
     m_queue = state->queue;
     m_shuffledQueue = state->shuffled;
+    m_userQueue = state->userQueue;
     m_history = state->history;
     m_shuffle = state->shuffle;
     m_repeatMode = RepeatMode(state->repeat);
-    m_currentSong = m_queue.at(state->currentIndex);
+    m_contextSong = m_queue.at(state->currentIndex);
+    if (state->currentSong) {
+        m_currentSong = *state->currentSong;
+        m_playingFromUserQueue = true;
+    } else {
+        m_currentSong = m_contextSong;
+        m_playingFromUserQueue = false;
+    }
     m_livePositionMs = m_publishedPositionMs = state->positionMs;
     m_durationMs = state->durationMs;
     m_resumePositionMs = state->positionMs;
     m_playbackNeedsLoad = true;
     m_restoredPlayback = true;
     // No core load, network call, lyrics request, preloading or sound on launch.
-    m_upNext->setSongs(upNextSongs());
-    m_previouslyPlayed->setSongs(previouslyPlayedSongs());
+    syncQueueModels();
 }
 
 void PlaybackController::schedulePlaybackSave()
@@ -167,7 +176,8 @@ void PlaybackController::savePlaybackState()
         }
         return;
     }
-    const QByteArray state = playbackstate::encode(m_queue, m_shuffledQueue, m_history, *m_currentSong,
+    const QByteArray state = playbackstate::encode(m_queue, m_shuffledQueue, m_userQueue, m_history,
+        *m_currentSong, m_contextSong, m_playingFromUserQueue,
         m_livePositionMs, m_durationMs, m_shuffle, int(m_repeatMode));
     // Debug loading tests and unsupported URIs must not replace a real song.
     if (state.isEmpty() || state == m_settings->value(kPlaybackStateKey).toByteArray()) return;
@@ -214,6 +224,9 @@ void PlaybackController::adoptRemoteSong(const Song &song)
     // would only be wrong about it
     m_queue = {song};
     m_shuffledQueue = {song};
+    m_userQueue.clear();
+    m_contextSong = song;
+    m_playingFromUserQueue = false;
     setCurrentSong(song);
     setLoading(false);
     setLivePosition(m_core->playbackPositionMs());
@@ -328,12 +341,12 @@ const QList<Song> &PlaybackController::activeQueue() const
 
 int PlaybackController::currentQueueIndex() const
 {
-    if (!m_currentSong) {
+    if (!m_contextSong) {
         return -1;
     }
     const QList<Song> &queue = activeQueue();
     for (qsizetype index = 0; index < queue.size(); ++index) {
-        if (queue.at(index).isSameInstance(*m_currentSong)) {
+        if (queue.at(index).isSameInstance(*m_contextSong)) {
             return int(index);
         }
     }
@@ -357,7 +370,10 @@ QList<Song> PlaybackController::previouslyPlayedSongs() const
         return m_history;
     }
     const int index = currentQueueIndex();
-    return index < 0 ? QList<Song> {} : activeQueue().mid(0, index);
+    if (index < 0) {
+        return {};
+    }
+    return activeQueue().mid(0, m_playingFromUserQueue ? index + 1 : index);
 }
 
 std::optional<Song> PlaybackController::playableFrom(int index, int direction, bool allowWrap) const
@@ -378,9 +394,39 @@ std::optional<Song> PlaybackController::playableFrom(int index, int direction, b
     return std::nullopt;
 }
 
+int PlaybackController::nextPlayableUserQueueIndex() const
+{
+    for (qsizetype index = 0; index < m_userQueue.size(); ++index) {
+        if (m_userQueue.at(index).isPlayable) {
+            return int(index);
+        }
+    }
+    return -1;
+}
+
+bool PlaybackController::isInActiveQueue(const Song &song) const
+{
+    const QList<Song> &queue = activeQueue();
+    return std::any_of(queue.cbegin(), queue.cend(), [&](const Song &item) { return item.isSameInstance(song); });
+}
+
+std::optional<Song> PlaybackController::lastContextSongInHistory() const
+{
+    for (auto it = m_history.crbegin(); it != m_history.crend(); ++it) {
+        if (isInActiveQueue(*it)) {
+            return *it;
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<Song> PlaybackController::nextQueueSong(bool allowWrap) const
 {
-    return playableFrom(m_currentSong ? currentQueueIndex() : -1, 1, allowWrap);
+    const int userIndex = nextPlayableUserQueueIndex();
+    if (userIndex >= 0) {
+        return m_userQueue.at(userIndex);
+    }
+    return playableFrom(m_contextSong ? currentQueueIndex() : -1, 1, allowWrap);
 }
 
 std::optional<Song> PlaybackController::upcomingSong() const
@@ -390,10 +436,25 @@ std::optional<Song> PlaybackController::upcomingSong() const
 
 std::optional<Song> PlaybackController::precedingSong() const
 {
-    if (m_shuffle) {
+    const auto lastPlayableHistory = [&]() -> std::optional<Song> {
         const auto found = std::find_if(m_history.crbegin(), m_history.crend(),
                                         [](const Song &song) { return song.isPlayable; });
         return found == m_history.crend() ? std::nullopt : std::optional(*found);
+    };
+
+    if (m_shuffle) {
+        return lastPlayableHistory();
+    }
+    if (m_playingFromUserQueue) {
+        if (const auto fromHistory = lastPlayableHistory()) {
+            return fromHistory;
+        }
+        if (m_contextSong && m_contextSong->isPlayable) {
+            return m_contextSong;
+        }
+    } else if (const auto fromHistory = lastPlayableHistory(); fromHistory && !isInActiveQueue(*fromHistory)) {
+        // the track immediately before this context track came from the user queue
+        return fromHistory;
     }
     const int index = currentQueueIndex();
     if (index < 0) {
@@ -421,9 +482,7 @@ bool PlaybackController::canSkipForward() const
     if (m_remote && m_currentSong) {
         return true;
     }
-    const QList<Song> &queue = activeQueue();
-    const int index = currentQueueIndex();
-    if (!m_currentSong || queue.isEmpty() || index < 0) {
+    if (!m_currentSong) {
         return false;
     }
     return nextQueueSong(m_repeatMode == RepeatMode::All).has_value();
@@ -464,10 +523,13 @@ void PlaybackController::refreshSongDetails(const QList<Song> &fresh)
         return true;
     };
     bool queueChanged = false;
-    for (QList<Song> *songs : {&m_queue, &m_shuffledQueue, &m_history}) {
+    for (QList<Song> *songs : {&m_queue, &m_shuffledQueue, &m_userQueue, &m_history}) {
         for (Song &song : *songs) {
             queueChanged = update(song) || queueChanged;
         }
+    }
+    if (m_contextSong) {
+        update(*m_contextSong);
     }
     if (queueChanged) {
         queueDidChange();
@@ -478,10 +540,26 @@ void PlaybackController::refreshSongDetails(const QList<Song> &fresh)
     }
 }
 
+void PlaybackController::syncQueueModels()
+{
+    const QList<Song> contextUpNext = upNextSongs();
+    m_upNext->setSongs(contextUpNext);
+    m_userQueueModel->setSongs(m_userQueue);
+    QList<QueueEntry> combined;
+    combined.reserve(m_userQueue.size() + contextUpNext.size());
+    for (const Song &song : std::as_const(m_userQueue)) {
+        combined.append({song, true});
+    }
+    for (const Song &song : contextUpNext) {
+        combined.append({song, false});
+    }
+    m_queueEntries->setEntries(combined);
+    m_previouslyPlayed->setSongs(previouslyPlayedSongs());
+}
+
 void PlaybackController::queueDidChange()
 {
-    m_upNext->setSongs(upNextSongs());
-    m_previouslyPlayed->setSongs(previouslyPlayedSongs());
+    syncQueueModels();
     emit queueChanged();
     preloadNextTrack();
 }
@@ -568,6 +646,7 @@ void PlaybackController::beginPlayback(const Song &song, const QList<Song> &queu
     const bool inQueue = std::any_of(queue.begin(), queue.end(), [&](const Song &item) { return item.isSameInstance(song); });
     m_queue = inQueue ? queue : QList<Song> {song};
     m_history.clear();
+    m_playingFromUserQueue = false;
     if (m_shuffle) {
         rebuildShuffledQueue(song);
     } else {
@@ -578,41 +657,22 @@ void PlaybackController::beginPlayback(const Song &song, const QList<Song> &queu
         const auto at = std::find_if(active.begin(), active.end(),
                                      [&](const Song &item) { return item.isSameInstance(song); });
         if (const auto next = playableFrom(int(at - active.begin()), 1, m_repeatMode == RepeatMode::All)) {
-            startPlayback(*next, true, fromSearch);
+            m_contextSong = *next;
+            startPlayback(*next, false, fromSearch);
             return;
         }
     }
-    startPlayback(song, true, fromSearch);
+    m_contextSong = song;
+    startPlayback(song, false, fromSearch);
 }
 
 void PlaybackController::playNext(const Song &song)
 {
-    if (!m_currentSong || currentQueueIndex() < 0) {
+    if (!m_currentSong) {
         beginPlayback(song, {song}, false);
         return;
     }
-    const Song current = *m_currentSong;
-    if (song.isSameInstance(current)) {
-        return;
-    }
-
-    m_queue.removeIf([&](const Song &item) { return item.uri == song.uri && !item.isSameInstance(current); });
-    const auto at = std::find_if(m_queue.begin(), m_queue.end(), [&](const Song &item) { return item.isSameInstance(current); });
-    if (at == m_queue.end()) {
-        return;
-    }
-    m_queue.insert(std::distance(m_queue.begin(), at) + 1, song);
-
-    if (m_shuffle) {
-        m_shuffledQueue.removeIf([&](const Song &item) { return item.isSameInstance(song); });
-        const auto shuffledAt = std::find_if(m_shuffledQueue.begin(), m_shuffledQueue.end(),
-                                             [&](const Song &item) { return item.isSameInstance(current); });
-        if (shuffledAt != m_shuffledQueue.end()) {
-            m_shuffledQueue.insert(std::distance(m_shuffledQueue.begin(), shuffledAt) + 1, song);
-        } else {
-            rebuildShuffledQueue(current);
-        }
-    }
+    m_userQueue.prepend(song.freshInstance());
     queueDidChange();
     syncMediaSession();
 }
@@ -623,16 +683,27 @@ void PlaybackController::playLast(const Song &song)
         beginPlayback(song, {song}, false);
         return;
     }
-    const Song current = *m_currentSong;
-    if (song.isSameInstance(current)) {
+    m_userQueue.append(song.freshInstance());
+    queueDidChange();
+    syncMediaSession();
+}
+
+void PlaybackController::removeFromUserQueue(const Song &song)
+{
+    const qsizetype removed = m_userQueue.removeIf([&](const Song &item) { return item.isSameInstance(song); });
+    if (removed == 0) {
         return;
     }
-    m_queue.removeIf([&](const Song &item) { return item.uri == song.uri && !item.isSameInstance(current); });
-    m_queue.append(song);
-    if (m_shuffle) {
-        m_shuffledQueue.removeIf([&](const Song &item) { return item.isSameInstance(song); });
-        m_shuffledQueue.append(song);
+    queueDidChange();
+    syncMediaSession();
+}
+
+void PlaybackController::clearUserQueue()
+{
+    if (m_userQueue.isEmpty()) {
+        return;
     }
+    m_userQueue.clear();
     queueDidChange();
     syncMediaSession();
 }
@@ -640,17 +711,36 @@ void PlaybackController::playLast(const Song &song)
 void PlaybackController::playFromQueue(const Song &song)
 {
     const auto matches = [&](const Song &item) { return item.isSameInstance(song); };
+
+    const auto inUserQueue = std::find_if(m_userQueue.begin(), m_userQueue.end(), matches);
+    if (inUserQueue != m_userQueue.end()) {
+        const Song target = *inUserQueue;
+        // consume the clicked song and everything ahead of it in the user queue
+        m_userQueue.erase(m_userQueue.begin(), std::next(inUserQueue));
+        m_playingFromUserQueue = true;
+        startPlayback(target);
+        return;
+    }
+
     const QList<Song> &queue = activeQueue();
-    const bool known = std::any_of(queue.begin(), queue.end(), matches)
-        || std::any_of(m_history.begin(), m_history.end(), matches);
-    if (!known) {
+    const auto inContext = std::find_if(queue.begin(), queue.end(), matches);
+    const auto inHistory = std::find_if(m_history.begin(), m_history.end(), matches);
+    if (inContext == queue.end() && inHistory == m_history.end()) {
         return;
     }
     // jumping back to a played song takes it out of the history it came from,
     // so stepping back afterwards does not land on it twice.
-    const auto inHistory = std::find_if(m_history.begin(), m_history.end(), matches);
     if (inHistory != m_history.end()) {
         m_history.erase(inHistory, m_history.end());
+    }
+    if (inContext != queue.end()) {
+        m_contextSong = *inContext;
+        m_playingFromUserQueue = false;
+    } else {
+        m_playingFromUserQueue = true;
+        if (const auto anchor = lastContextSongInHistory()) {
+            m_contextSong = *anchor;
+        }
     }
     startPlayback(song);
 }
@@ -1017,17 +1107,48 @@ void PlaybackController::skipToPreviousSong()
     stepBack();
 }
 
+bool PlaybackController::advanceToNext(quint32 crossfadeDurationMs, bool recordHistory)
+{
+    const int userIndex = nextPlayableUserQueueIndex();
+    if (userIndex >= 0) {
+        const Song next = m_userQueue.at(userIndex);
+        // consume this song and any unplayable entries ahead of it
+        m_userQueue.erase(m_userQueue.begin(), m_userQueue.begin() + userIndex + 1);
+        m_playingFromUserQueue = true;
+        startPlayback(next, recordHistory, false, crossfadeDurationMs);
+        return true;
+    }
+    const std::optional<Song> next = playableFrom(m_contextSong ? currentQueueIndex() : -1, 1,
+                                                  m_repeatMode == RepeatMode::All);
+    if (!next) {
+        return false;
+    }
+    m_contextSong = *next;
+    m_playingFromUserQueue = false;
+    startPlayback(*next, recordHistory, false, crossfadeDurationMs);
+    return true;
+}
+
 bool PlaybackController::stepBack()
 {
     const std::optional<Song> previous = precedingSong();
     if (!previous) {
         return false;
     }
-    if (m_shuffle) {
-        // the history goes back to it, along with the unplayable songs after it
-        const auto at = std::find_if(m_history.crbegin(), m_history.crend(),
-                                     [&](const Song &song) { return song.isSameInstance(*previous); });
+    const auto at = std::find_if(m_history.crbegin(), m_history.crend(),
+                                 [&](const Song &song) { return song.isSameInstance(*previous); });
+    if (at != m_history.crend()) {
+        // the history goes back to it, along with any unplayable songs after it
         m_history.erase(std::prev(at.base()), m_history.cend());
+    }
+    if (isInActiveQueue(*previous)) {
+        m_contextSong = *previous;
+        m_playingFromUserQueue = false;
+    } else {
+        m_playingFromUserQueue = true;
+        if (const auto anchor = lastContextSongInHistory()) {
+            m_contextSong = *anchor;
+        }
     }
     m_steppingBack = true;
     startPlayback(*previous, false);
@@ -1038,7 +1159,7 @@ bool PlaybackController::skipUnavailable(const Song &song, bool steppingBack)
 {
     // every occurrence of it, so the queue never stops on it again
     bool marked = false;
-    for (QList<Song> *songs : {&m_queue, &m_shuffledQueue, &m_history}) {
+    for (QList<Song> *songs : {&m_queue, &m_shuffledQueue, &m_userQueue, &m_history}) {
         for (Song &item : *songs) {
             if (item.uri == song.uri && item.isPlayable) {
                 item.isPlayable = false;
@@ -1046,19 +1167,17 @@ bool PlaybackController::skipUnavailable(const Song &song, bool steppingBack)
             }
         }
     }
+    if (m_contextSong && m_contextSong->uri == song.uri) {
+        m_contextSong->isPlayable = false;
+    }
     if (marked) {
         queueDidChange();
     }
     if (steppingBack && stepBack()) {
         return true;
     }
-    const std::optional<Song> next = nextQueueSong(m_repeatMode == RepeatMode::All);
-    if (!next) {
-        return false;
-    }
     // left out of the history, as it never played
-    startPlayback(*next, false);
-    return true;
+    return advanceToNext(0, false);
 }
 
 void PlaybackController::skipForward()
@@ -1066,9 +1185,7 @@ void PlaybackController::skipForward()
     if (m_remote && m_core->skipRemote(true)) {
         return;
     }
-    if (const auto next = nextQueueSong(m_repeatMode == RepeatMode::All)) {
-        startPlayback(*next);
-    }
+    advanceToNext();
 }
 
 void PlaybackController::seek(int requestedMs)
@@ -1158,7 +1275,7 @@ void PlaybackController::toggleShuffle()
     m_shuffle = !m_shuffle;
     m_history.clear();
     if (m_shuffle) {
-        rebuildShuffledQueue(m_currentSong);
+        rebuildShuffledQueue(m_contextSong);
     } else {
         m_shuffledQueue.clear();
     }
@@ -1176,7 +1293,7 @@ void PlaybackController::reshuffle() {
         emit shuffleChanged();
     }
     m_history.clear();
-    rebuildShuffledQueue(m_currentSong);
+    rebuildShuffledQueue(m_contextSong);
     queueDidChange();
     syncMediaSession();
 }
@@ -1233,14 +1350,8 @@ void PlaybackController::pollPlayback()
     syncPositionAndDuration();
     if (m_playing && !m_crossfadeStarted && m_settings->crossfadeEnabled() && m_currentSong
         && !m_currentSong->isLocalFile() && m_durationMs > 0) {
-        std::optional<Song> next;
-        bool recordHistory = true;
-        if (m_repeatMode == RepeatMode::One) {
-            next = m_currentSong;
-            recordHistory = false;
-        } else {
-            next = upcomingSong();
-        }
+        const bool repeatOne = m_repeatMode == RepeatMode::One;
+        const std::optional<Song> next = repeatOne ? m_currentSong : upcomingSong();
         if (next && !next->isLocalFile()) {
             quint32 duration = quint32(m_settings->crossfadeDurationSeconds() * 1000);
             duration = std::min(duration, m_durationMs / 2);
@@ -1248,7 +1359,11 @@ void PlaybackController::pollPlayback()
                 duration = std::min(duration, quint32(next->durationMs) / 2);
             }
             if (duration >= 500 && m_livePositionMs >= m_durationMs - duration) {
-                startPlayback(*next, recordHistory, false, duration);
+                if (repeatOne) {
+                    startPlayback(*m_currentSong, false, false, duration);
+                } else {
+                    advanceToNext(duration, true);
+                }
                 return;
             }
         }
@@ -1301,8 +1416,7 @@ void PlaybackController::handleEndOfTrack()
         startPlayback(*m_currentSong, false);
         return;
     }
-    if (const auto next = nextQueueSong(m_repeatMode == RepeatMode::All)) {
-        startPlayback(*next);
+    if (advanceToNext()) {
         return;
     }
     // the queue is over, and the core is told so too: the offline output never
@@ -1512,6 +1626,9 @@ void PlaybackController::reset()
     m_queue.clear();
     m_history.clear();
     m_shuffledQueue.clear();
+    m_userQueue.clear();
+    m_contextSong.reset();
+    m_playingFromUserQueue = false;
     setCurrentSong(std::nullopt);
     m_playbackNeedsLoad = false;
     m_restoredPlayback = false;

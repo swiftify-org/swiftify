@@ -22,6 +22,7 @@
 #include "library/SongListModel.h"
 #include "playback/InteractionState.h"
 #include "playback/Lyrics.h"
+#include "playback/QueueListModel.h"
 #include "spotify/SpotifyTypes.h"
 
 #include <QDateTime>
@@ -69,6 +70,8 @@ class PlaybackController : public QObject {
     Q_PROPERTY(bool canSkipBackward READ canSkipBackward NOTIFY queueChanged FINAL)
     Q_PROPERTY(bool canSkipForward READ canSkipForward NOTIFY queueChanged FINAL)
     Q_PROPERTY(swiftify::SongListModel *upNext READ upNext CONSTANT FINAL)
+    Q_PROPERTY(swiftify::SongListModel *userQueue READ userQueue CONSTANT FINAL)
+    Q_PROPERTY(swiftify::QueueListModel *queueEntries READ queueEntries CONSTANT FINAL)
     Q_PROPERTY(swiftify::SongListModel *previouslyPlayed READ previouslyPlayed CONSTANT FINAL)
 
     Q_PROPERTY(swiftify::LyricsModel *lyrics READ lyrics CONSTANT FINAL)
@@ -123,8 +126,12 @@ public:
     bool canSkipBackward() const;
     bool canSkipForward() const;
     SongListModel *upNext() const { return m_upNext; }
+    SongListModel *userQueue() const { return m_userQueueModel; }
+    QueueListModel *queueEntries() const { return m_queueEntries; }
     SongListModel *previouslyPlayed() const { return m_previouslyPlayed; }
     QList<Song> upNextSongs() const;
+    QList<Song> userQueueSongs() const { return m_userQueue; }
+    bool isPlayingFromUserQueue() const { return m_playingFromUserQueue; }
     QList<Song> previouslyPlayedSongs() const;
     std::optional<Song> upcomingSong() const;
     std::optional<Song> precedingSong() const;
@@ -175,6 +182,8 @@ public:
     static constexpr auto kLoadingTestUri = "swiftify:debug:loading";
     Q_INVOKABLE void playNext(const swiftify::Song &song);
     Q_INVOKABLE void playLast(const swiftify::Song &song);
+    Q_INVOKABLE void removeFromUserQueue(const swiftify::Song &song);
+    Q_INVOKABLE void clearUserQueue();
     /// songs of one's own whose files now say something else (an edit of
     /// their tags): the ones queued, playing or played take it on, each
     /// staying the occurrence it was
@@ -255,13 +264,19 @@ private:
     /// the first playable song from row `index` of the queue in play order,
     /// one way or the other, -1 starting from the top
     std::optional<Song> playableFrom(int index, int direction, bool allowWrap) const;
+    int nextPlayableUserQueueIndex() const;
+    bool isInActiveQueue(const Song &song) const;
+    std::optional<Song> lastContextSongInHistory() const;
     std::optional<Song> nextQueueSong(bool allowWrap) const;
+    /// pops the next playable user-queued song or advances in the active queue
+    bool advanceToNext(quint32 crossfadeDurationMs = 0, bool recordHistory = true);
     /// plays the preceding song, false when there is none
     bool stepBack();
     /// `song` would not load because spotify will not play it here. it is
     /// marked so, and the queue goes on the way it was going, or forwards
     /// when nothing is left that way. false when nothing playable is left
     bool skipUnavailable(const Song &song, bool steppingBack);
+    void syncQueueModels();
     void queueDidChange();
     void preloadNextTrack();
     void syncMediaSession();
@@ -292,9 +307,15 @@ private:
 
     QList<Song> m_queue;
     QList<Song> m_shuffledQueue;
+    QList<Song> m_userQueue;
     QList<Song> m_history;
     std::optional<Song> m_currentSong;
+    /// the last played song belonging to m_queue; stays anchored while user-queued songs play
+    std::optional<Song> m_contextSong;
+    bool m_playingFromUserQueue = false;
     SongListModel *m_upNext;
+    SongListModel *m_userQueueModel;
+    QueueListModel *m_queueEntries;
     SongListModel *m_previouslyPlayed;
 
     /// whatever is asking the core to make sound right now: a song loading, a
