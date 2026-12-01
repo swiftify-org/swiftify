@@ -137,7 +137,7 @@ StyledMenu {
         onTriggered: Player.playNext(root.song)
     }
     StyledMenuItem {
-        text: qsTr("Play Last")
+        text: qsTr("Add to Queue")
         symbol: "playlist_add"
         onTriggered: Player.playLast(root.song)
     }

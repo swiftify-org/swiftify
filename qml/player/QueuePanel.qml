@@ -92,8 +92,8 @@ Item {
             StyledText {
                 anchors.left: parent.left
                 anchors.leftMargin: 6
-                anchors.right: clearWrap.visible ? clearWrap.left : parent.right
-                anchors.rightMargin: clearWrap.visible ? 8 : 0
+                anchors.right: clearWrap.shown ? clearWrap.left : parent.right
+                anchors.rightMargin: clearWrap.shown ? 8 : 0
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.verticalCenterOffset: 2
                 text: sectionRow.isQueue ? qsTr("Next in Queue") : qsTr("Up Next")
@@ -105,12 +105,22 @@ Item {
 
             Item {
                 id: clearWrap
+                readonly property bool shown: sectionRow.isQueue && (panelHover.hovered || clearButton.activeFocus)
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.verticalCenterOffset: 2
                 width: clearButton.implicitWidth
                 height: clearButton.implicitHeight
-                Reveal.shown: sectionRow.isQueue && panelHover.hovered
+                visible: sectionRow.isQueue
+                opacity: shown ? 1 : 0
+                scale: shown ? 1 : 0.92
+
+                Behavior on opacity {
+                    ElementMoveFast {}
+                }
+                Behavior on scale {
+                    ElementMoveFast {}
+                }
 
                 RippleButton {
                     id: clearButton
@@ -140,10 +150,10 @@ Item {
         }
 
         delegate: QueueRow {
-            required property int index
+            required song
+            required property bool userQueued
             width: list.width - list.leftMargin - list.rightMargin
-            song: Player.queueEntries.at(index)
-            inUserQueue: Player.queueEntries.isUserQueuedAt(index)
+            inUserQueue: userQueued
             scheme: root.scheme
             onClicked: Player.playFromQueue(song)
         }

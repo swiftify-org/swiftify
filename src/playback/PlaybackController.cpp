@@ -1121,8 +1121,13 @@ bool PlaybackController::advanceToNext(quint32 crossfadeDurationMs, bool recordH
     const std::optional<Song> next = playableFrom(m_contextSong ? currentQueueIndex() : -1, 1,
                                                   m_repeatMode == RepeatMode::All);
     if (!next) {
+        if (!m_userQueue.isEmpty()) {
+            m_userQueue.clear();
+            queueDidChange();
+        }
         return false;
     }
+    m_userQueue.clear();
     m_contextSong = *next;
     m_playingFromUserQueue = false;
     startPlayback(*next, recordHistory, false, crossfadeDurationMs);

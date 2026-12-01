@@ -63,8 +63,8 @@ Item {
             StyledText {
                 anchors.left: parent.left
                 anchors.leftMargin: 12
-                anchors.right: clearWrap.visible ? clearWrap.left : parent.right
-                anchors.rightMargin: clearWrap.visible ? 8 : 0
+                anchors.right: clearWrap.shown ? clearWrap.left : parent.right
+                anchors.rightMargin: clearWrap.shown ? 8 : 0
                 anchors.verticalCenter: parent.verticalCenter
                 text: sectionRow.isQueue ? qsTr("Next in Queue") : qsTr("Up Next")
                 elide: Text.ElideRight
@@ -75,12 +75,22 @@ Item {
 
             Item {
                 id: clearWrap
+                readonly property bool shown: sectionRow.isQueue && (panelHover.hovered || clearButton.activeFocus)
                 anchors.right: parent.right
                 anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter
                 width: clearButton.implicitWidth
                 height: clearButton.implicitHeight
-                Reveal.shown: sectionRow.isQueue && panelHover.hovered
+                visible: sectionRow.isQueue
+                opacity: shown ? 1 : 0
+                scale: shown ? 1 : 0.92
+
+                Behavior on opacity {
+                    ElementMoveFast {}
+                }
+                Behavior on scale {
+                    ElementMoveFast {}
+                }
 
                 RippleButton {
                     id: clearButton
@@ -154,10 +164,10 @@ Item {
         section.delegate: Player.userQueue.count > 0 ? sectionHeader : null
 
         delegate: ImmersiveQueueRow {
-            required property int index
+            required song
+            required property bool userQueued
             width: list.width - list.leftMargin - list.rightMargin
-            song: Player.queueEntries.at(index)
-            inUserQueue: Player.queueEntries.isUserQueuedAt(index)
+            inUserQueue: userQueued
             scheme: root.scheme
             onClicked: Player.playFromQueue(song)
         }

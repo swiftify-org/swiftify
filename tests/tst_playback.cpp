@@ -787,6 +787,138 @@ private slots:
         }
     }
 
+    void userQueueClearsUnplayableTrailingEntriesWhenAdvancingToPlaylist()
+    {
+        Rig rig;
+        const QList<Song> queue = makeQueue(3);
+        Song blocked = makeSong(QStringLiteral("blocked"));
+        blocked.isPlayable = false;
+        const Song playable = makeSong(QStringLiteral("playable"));
+
+        rig.player.play(queue[0], queue);
+        rig.finishLoading();
+
+        // unplayable entry ahead of a playable user-queued song is skipped and removed
+        rig.player.playLast(blocked);
+        rig.player.playLast(playable);
+        rig.player.skipForward();
+        rig.finishLoading();
+        QCOMPARE(rig.player.currentSong().uri, playable.uri);
+        QVERIFY(rig.player.userQueueSongs().isEmpty());
+
+        // trailing unplayable user-queue entries are cleared when advancing back to the playlist
+        rig.player.playLast(blocked);
+        QCOMPARE(rig.player.userQueueSongs().size(), 1);
+        rig.player.skipForward();
+        rig.finishLoading();
+        QVERIFY(rig.player.currentSong().isSameInstance(queue[1]));
+        QVERIFY(!rig.player.isPlayingFromUserQueue());
+        QVERIFY(rig.player.userQueueSongs().isEmpty());
+
+        // on the last song with only an unplayable user-queued track, end-of-track clears it
+        rig.player.play(queue[2], queue);
+        rig.finishLoading();
+        rig.player.playLast(blocked);
+        QVERIFY(!rig.player.canSkipForward());
+        rig.core.duration = 200'000;
+        rig.core.position = 199'500;
+        rig.core.endOfTrack = true;
+        QTRY_COMPARE_WITH_TIMEOUT(rig.session.status(), QStringLiteral("Finished"), 2000);
+        QVERIFY(rig.player.userQueueSongs().isEmpty());
+    }
+
+    void userQueueDrainsOnEndOfTrackAndRespectsRepeatOne()
+    {
+        Rig rig;
+        const QList<Song> queue = makeQueue(3);
+        const Song extraX = makeSong(QStringLiteral("extraX"));
+        const Song extraY = makeSong(QStringLiteral("extraY"));
+        rig.player.play(queue[0], queue);
+        rig.finishLoading();
+        rig.player.playLast(extraX);
+        rig.player.playLast(extraY);
+
+        rig.player.skipForward();
+        rig.finishLoading();
+        QCOMPARE(rig.player.currentSong().uri, extraX.uri);
+        QCOMPARE(rig.player.userQueueSongs().size(), 1);
+
+        // Repeat::One repeats the current user-queued track without consuming extraY
+        rig.player.cycleRepeatMode(); // All
+        rig.player.cycleRepeatMode(); // One
+        QCOMPARE(rig.player.repeatMode(), PlaybackController::RepeatMode::One);
+        rig.core.duration = 200'000;
+        rig.core.position = 199'500;
+        rig.core.endOfTrack = true;
+        QTRY_VERIFY_WITH_TIMEOUT(rig.player.isLoading(), 2000);
+        rig.finishLoading();
+        QCOMPARE(rig.player.currentSong().uri, extraX.uri);
+        QCOMPARE(rig.player.userQueueSongs().size(), 1);
+        QCOMPARE(rig.player.userQueueSongs().first().uri, extraY.uri);
+
+        // Repeat::Off drains extraY on end-of-track, then resumes the playlist at queue[1]
+        rig.player.cycleRepeatMode(); // Off
+        rig.core.duration = 200'000;
+        rig.core.position = 199'500;
+        rig.core.endOfTrack = true;
+        QTRY_VERIFY_WITH_TIMEOUT(rig.player.isLoading(), 2000);
+        rig.finishLoading();
+        QCOMPARE(rig.player.currentSong().uri, extraY.uri);
+        QVERIFY(rig.player.userQueueSongs().isEmpty());
+
+        rig.core.duration = 200'000;
+        rig.core.position = 199'500;
+        rig.core.endOfTrack = true;
+        QTRY_VERIFY_WITH_TIMEOUT(rig.player.isLoading(), 2000);
+        rig.finishLoading();
+        QVERIFY(rig.player.currentSong().isSameInstance(queue[1]));
+        QVERIFY(!rig.player.isPlayingFromUserQueue());
+    }
+
+    void userQueueContextClickIdleQueueingAndReset()
+    {
+        Rig rig;
+        const QList<Song> queue = makeQueue(4);
+        const Song extraX = makeSong(QStringLiteral("extraX"));
+
+        // playLast while idle starts playback directly as context rather than leaving it in userQueue
+        rig.player.playLast(extraX);
+        rig.finishLoading();
+        QCOMPARE(rig.player.currentSong().uri, extraX.uri);
+        QVERIFY(!rig.player.isPlayingFromUserQueue());
+        QVERIFY(rig.player.userQueueSongs().isEmpty());
+
+        // clicking a playlist row keeps userQueue intact while advancing the playlist anchor
+        rig.player.play(queue[0], queue);
+        rig.finishLoading();
+        rig.player.playLast(extraX);
+        rig.player.playFromQueue(queue[2]);
+        rig.finishLoading();
+        QVERIFY(rig.player.currentSong().isSameInstance(queue[2]));
+        QVERIFY(!rig.player.isPlayingFromUserQueue());
+        QCOMPARE(rig.player.userQueueSongs().size(), 1);
+        QCOMPARE(rig.player.upNextSongs().size(), 1);
+        QVERIFY(rig.player.upNextSongs().first().isSameInstance(queue[3]));
+
+        // remote takeover clears userQueue
+        const Song remote = makeSong(QStringLiteral("remote"));
+        emit rig.core.remoteTrackStarted(remote);
+        QVERIFY(rig.player.userQueueSongs().isEmpty());
+        QVERIFY(!rig.player.isPlayingFromUserQueue());
+
+        // logout resets userQueue and playing-from-user-queue state
+        rig.player.play(queue[0], queue);
+        rig.finishLoading();
+        rig.player.playLast(extraX);
+        rig.player.skipForward();
+        rig.finishLoading();
+        QVERIFY(rig.player.isPlayingFromUserQueue());
+        QVERIFY(QMetaObject::invokeMethod(&rig.session, "loggedOut"));
+        QVERIFY(rig.player.userQueueSongs().isEmpty());
+        QVERIFY(!rig.player.isPlayingFromUserQueue());
+        QVERIFY(!rig.player.hasSong());
+    }
+
     void backRestartsAfterThreeSeconds()
     {
         Rig rig;

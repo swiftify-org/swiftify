@@ -61,12 +61,15 @@ QHash<int, QByteArray> QueueListModel::roleNames() const
 
 void QueueListModel::setEntries(const QList<QueueEntry> &entries)
 {
+    const qsizetype oldCount = m_entries.size();
     if (!applyAsEdits(entries)) {
         beginResetModel();
         m_entries = entries;
         endResetModel();
     }
-    emit countChanged();
+    if (m_entries.size() != oldCount) {
+        emit countChanged();
+    }
 }
 
 bool QueueListModel::applyAsEdits(const QList<QueueEntry> &entries)
@@ -102,8 +105,7 @@ bool QueueListModel::applyAsEdits(const QList<QueueEntry> &entries)
     }
 
     for (qsizetype row = m_entries.size() - 1; row >= 0; --row) {
-        const auto found = next.constFind(m_entries.at(row).song.instanceId);
-        if (found == next.cend() || entries.at(*found).userQueued != m_entries.at(row).userQueued) {
+        if (!next.contains(m_entries.at(row).song.instanceId)) {
             beginRemoveRows({}, int(row), int(row));
             m_entries.removeAt(row);
             endRemoveRows();

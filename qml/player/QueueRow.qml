@@ -30,17 +30,16 @@ T.AbstractButton {
     property MaterialScheme scheme: Appearance.colors
 
     implicitHeight: 54
-    hoverEnabled: true
+    hoverEnabled: !current
     // click focus would let other mouse buttons grab and press it
-    focusPolicy: Qt.TabFocus
+    focusPolicy: current ? Qt.NoFocus : Qt.TabFocus
     padding: 6
     leftPadding: 10
     rightPadding: 10
-    enabled: !current
 
     background: Rectangle {
         radius: 10
-        color: root.hovered ? root.scheme.layer1Hover : "transparent"
+        color: !root.current && root.hovered ? root.scheme.layer1Hover : "transparent"
     }
 
     contentItem: Item {
@@ -82,11 +81,15 @@ T.AbstractButton {
     }
 
     HoverHandler {
-        cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+        cursorShape: !root.current && root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     }
 
     TapHandler {
         acceptedButtons: Qt.RightButton
-        onTapped: SongMenus.openFromQueue(root.song, root.inUserQueue)
+        onTapped: {
+            if (root.song.valid) {
+                SongMenus.openFromQueue(root.song, root.inUserQueue)
+            }
+        }
     }
 }
