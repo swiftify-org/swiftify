@@ -10,7 +10,9 @@ permissions:
 
 jobs:
   bump-version:
-    if: github.repository == 'swiftify-org/swiftify'
+    if: |
+      github.repository == 'swiftify-org/swiftify' &&
+      !contains(github.event.head_commit.message, '[noinc]')
     runs-on: ubuntu-latest
     permissions:
       contents: write
