@@ -48,9 +48,10 @@ Item {
         clip: true
         model: Player.upNext
         spacing: 2
-        boundsBehavior: Flickable.StopAtBounds
         reuseItems: true
         ScrollBar.vertical: StyledScrollBar {}
+
+        OverscrollStretch { target: list }
 
         header: Column {
             width: list.width - list.leftMargin - list.rightMargin

@@ -50,9 +50,10 @@ GridView {
     bottomMargin: Appearance.sizes.playerBarClearance
     cellWidth: available / columns
     cellHeight: tile + 86
-    boundsBehavior: Flickable.StopAtBounds
     reuseItems: true
     ScrollBar.vertical: StyledScrollBar { topPadding: 3 + Appearance.sizes.topBarHeight }
+
+    OverscrollStretch { target: root }
 
     // the new-playlist tile comes first on the full grid
     model: source.count + leading

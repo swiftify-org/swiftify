@@ -255,6 +255,7 @@ Item {
                 onTapped: if (Player.hasSong) UiState.showCatchphrase("")
             }
             TapHandler {
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                 acceptedButtons: Qt.RightButton
                 onTapped: artMenu.popupHere()
             }
@@ -360,7 +361,7 @@ Item {
                 symbol: "more_horiz"
                 size: 28
                 iconSize: 18
-                onClicked: SongMenus.open(Player.currentSong, false)
+                onClicked: SongMenus.openAt(Player.currentSong, false, more)
             }
         }
 

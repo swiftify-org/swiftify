@@ -21,11 +21,15 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Swiftify
 
-// opens the one song options menu the window keeps, from any row or card.
+// opens the one song options menu the window keeps, from any row, card or button.
 QtObject {
-    signal requested(song song, bool allowsPlaylistRemoval)
+    signal requested(song song, bool allowsPlaylistRemoval, Item anchor)
 
     function open(song: song, allowsPlaylistRemoval: bool) {
-        requested(song, allowsPlaylistRemoval)
+        requested(song, allowsPlaylistRemoval, null)
+    }
+
+    function openAt(song: song, allowsPlaylistRemoval: bool, anchor: Item) {
+        requested(song, allowsPlaylistRemoval, anchor)
     }
 }

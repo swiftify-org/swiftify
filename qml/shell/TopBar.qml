@@ -60,15 +60,20 @@ Item {
 
     implicitHeight: Appearance.sizes.topBarHeight
 
-    DragHandler {
-        target: null
-        grabPermissions: PointerHandler.CanTakeOverFromAnything
-        onActiveChanged: if (active)
-            root.window.startSystemMove()
-    }
-    TapHandler {
-        acceptedButtons: Qt.LeftButton
-        onDoubleTapped: root.window.visibility === Window.Maximized ? root.window.showNormal() : root.window.showMaximized()
+    // behind the buttons so presses on controls never reach the drag handler
+    Item {
+        anchors.fill: parent
+
+        DragHandler {
+            target: null
+            grabPermissions: PointerHandler.TakeOverForbidden
+            onActiveChanged: if (active)
+                root.window.startSystemMove()
+        }
+        TapHandler {
+            acceptedButtons: Qt.LeftButton
+            onDoubleTapped: root.window.visibility === Window.Maximized ? root.window.showNormal() : root.window.showMaximized()
+        }
     }
 
     Item {

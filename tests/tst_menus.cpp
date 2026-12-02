@@ -18,8 +18,10 @@
 
 #include "ViewRig.h"
 #include "app/Fonts.h"
-#include <QQmlComponent>
+#include "spotify/SpotifyTypes.h"
 #include <QLineF>
+#include <QPointingDevice>
+#include <QQmlComponent>
 #include <QtQml/qqmlextensionplugin.h>
 Q_IMPORT_QML_PLUGIN(SwiftifyPlugin)
 using namespace swiftify;
@@ -71,6 +73,75 @@ private slots:
             QTest::mouseClick(rig.window.get(), Qt::LeftButton, Qt::NoModifier, QPoint(100, 200));
             QTRY_VERIFY(!menu->property("visible").toBool());
         }
+    }
+
+    void songOptionsMenuOpensAtButtonNotMouseCursor() {
+        testing::ViewRig rig;
+        rig.window->resize(1280, 780);
+        QQmlComponent component(&rig.engine);
+        component.setData(
+            "import QtQuick\n"
+            "import Swiftify\n"
+            "Item {\n"
+            "    id: host\n"
+            "    width: 1280; height: 780\n"
+            "    property song testSong\n"
+            "    property alias menu: songMenu\n"
+            "    SongRow { x: 32; y: 120; width: 800; index: 0; song: host.testSong }\n"
+            "    SongOptionsMenu { id: songMenu }\n"
+            "    Connections {\n"
+            "        target: SongMenus\n"
+            "        function onRequested(song: song, allowsPlaylistRemoval: bool, anchor: Item) {\n"
+            "            songMenu.openFor(song, allowsPlaylistRemoval, anchor)\n"
+            "        }\n"
+            "    }\n"
+            "}\n",
+            QUrl());
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+
+        Song song;
+        song.uri = QStringLiteral("spotify:track:menuAnchor");
+        song.name = QStringLiteral("Anchor Track");
+        song.artists = QStringLiteral("Artist");
+        song.albumName = QStringLiteral("Album");
+        song.durationMs = 180'000;
+        root->setProperty("testSong", QVariant::fromValue(song));
+
+        qobject_cast<QQuickItem *>(root.get())->setParentItem(rig.window->contentItem());
+        rig.window->show();
+        testing::ViewRig::settle();
+        rig.render();
+
+        auto *more = root->findChild<QQuickItem *>(QStringLiteral("songMoreButton"));
+        auto *menu = root->property("menu").value<QObject *>();
+        QVERIFY(more && menu);
+
+        // leave the mouse cursor far away in the top-left corner, then tap the
+        // three-dots button via touch
+        QTest::mouseMove(rig.window.get(), QPoint(40, 40));
+        testing::ViewRig::settle();
+
+        std::unique_ptr<QPointingDevice> touch(QTest::createTouchDevice(QInputDevice::DeviceType::TouchScreen));
+        const QPoint tapPoint = more->mapToScene(QPointF(more->width() / 2, more->height() / 2)).toPoint();
+        QTest::touchEvent(rig.window.get(), touch.get()).press(0, tapPoint);
+        testing::ViewRig::settle();
+        QTest::touchEvent(rig.window.get(), touch.get()).release(0, tapPoint);
+        QTRY_VERIFY(menu->property("opened").toBool());
+
+        auto *content = menu->property("contentItem").value<QQuickItem *>();
+        QVERIFY(content);
+        rig.render();
+        const QPointF anchorPos = more->mapToScene(QPointF(0, 0));
+        const QPointF menuPos = content->mapToScene(QPointF(0, 0));
+        QVERIFY2(qAbs(menuPos.x() - anchorPos.x()) < 32, "Menu did not open horizontally at the button");
+        QVERIFY2(qAbs(menuPos.y() - (anchorPos.y() + more->height())) < 32, "Menu did not open vertically below the button");
+
+        // tapping the same button again closes the menu
+        QTest::touchEvent(rig.window.get(), touch.get()).press(0, tapPoint);
+        testing::ViewRig::settle();
+        QTest::touchEvent(rig.window.get(), touch.get()).release(0, tapPoint);
+        QTRY_VERIFY(!menu->property("visible").toBool());
     }
 };
 QTEST_MAIN(MenuTest)

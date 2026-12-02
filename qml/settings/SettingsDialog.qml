@@ -84,11 +84,11 @@ T.Popup {
             width: 104
             height: parent.height
             contentHeight: rail.implicitHeight + 32
-            boundsBehavior: Flickable.StopAtBounds
             interactive: contentHeight > height
             clip: true
 
             ScrollBar.vertical: StyledScrollBar {}
+            OverscrollStretch { target: railScroller }
 
             Column {
                 id: rail
@@ -191,8 +191,9 @@ T.Popup {
                 anchors.fill: parent
                 anchors.margins: 20
                 contentHeight: pages.implicitHeight
-                boundsBehavior: Flickable.StopAtBounds
                 clip: true
+
+                OverscrollStretch { target: scroller }
 
                 SettingsPages {
                     id: pages

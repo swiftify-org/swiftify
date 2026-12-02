@@ -33,8 +33,9 @@ Flickable {
     readonly property bool empty: Library.searchQuery.trim().length === 0
 
     contentHeight: column.implicitHeight + 24 + Appearance.sizes.playerBarClearance
-    boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: StyledScrollBar { topPadding: 3 + Appearance.sizes.topBarHeight }
+
+    OverscrollStretch { target: root }
 
     /// whether something `top` down the page and `height` tall is in sight,
     /// or within `slack` of it

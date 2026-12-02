@@ -63,7 +63,6 @@ Item {
         rightMargin: 24
         clip: true
         // dragged past either end, it stretches and springs back
-        boundsBehavior: Flickable.DragAndOvershootBounds
         cacheBuffer: 2000
         // a step moves every line at once; each then springs from where it
         // was to its new place, the ones nearest the sung line first, so the
@@ -71,6 +70,7 @@ Item {
         signal stepped(real delta)
 
         ScrollBar.vertical: StyledScrollBar {}
+        OverscrollStretch { target: list }
 
         function follow(animated: bool) {
             const index = Player.activeLyricIndex
