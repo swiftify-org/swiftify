@@ -49,10 +49,11 @@ Flickable {
     }
 
     contentHeight: column.implicitHeight + Appearance.sizes.playerBarClearance
-    boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: StyledScrollBar {
         topPadding: 3 + Appearance.sizes.topBarHeight
     }
+
+    OverscrollStretch { target: root }
 
     Column {
         id: column

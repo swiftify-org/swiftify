@@ -82,11 +82,11 @@ Column {
             visible: root.onScreen
             asynchronous: true
             sourceComponent: ListView {
+                id: row
                 orientation: ListView.Horizontal
                 spacing: Appearance.sizes.shelfGap
                 leftMargin: root.pageMargin
                 rightMargin: root.pageMargin
-                boundsBehavior: Flickable.StopAtBounds
                 reuseItems: true
                 // no cards built ahead off the edge: each held its cover
                 // decoded in memory, never drawn, for as long as the page was kept
@@ -94,6 +94,8 @@ Column {
                 model: root.model
                 delegate: root.delegate
                 ScrollBar.horizontal: StyledScrollBar {}
+
+                OverscrollStretch { target: row }
 
                 // back where it was; what it reports before then is its start
                 property bool restored: false

@@ -18,10 +18,12 @@
 
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Templates as T
 import Swiftify
 
 // SongOptionsContent: save, go to album or artist, queue, and add to
-// or remove from a playlist. one instance per window, opened at the pointer.
+// or remove from a playlist. one instance per window, anchored to the button
+// that opened it or placed at the pointer on right-click.
 // a file of the person's own is nothing spotify knows: it queues, shows
 // where it is kept, and goes in playlists made on this computer.
 StyledMenu {
@@ -32,12 +34,43 @@ StyledMenu {
     readonly property bool saved: Library.savedRevision >= 0 && Library.isSaved(song.uri)
     property var editablePlaylists: []
     readonly property bool local: song.isLocalFile
+    property Item currentAnchor
+    // stationary copy of the trigger button so animations on the button do not
+    // move the popup, while CloseOnPressOutsideParent lets the button toggle it
+    readonly property Item popupAnchor: Item {}
 
-    function openFor(target: song, allowsRemoval: bool) {
+    onClosed: currentAnchor = null
+
+    function openFor(target: song, allowsRemoval: bool, anchor: Item) {
+        if (anchor && visible && currentAnchor === anchor) {
+            close()
+            return
+        }
         song = target
         allowsPlaylistRemoval = allowsRemoval
         editablePlaylists = target.isLocalFile ? LocalFiles.playlistChoices() : Library.editablePlaylists()
-        popup()
+        currentAnchor = anchor
+        const list = contentItem as ListView
+        if (list) {
+            list.forceLayout()
+        }
+        if (anchor && anchor.parent) {
+            const popupParent = anchor.Window.window ? anchor.Window.window.contentItem : anchor.parent
+            const position = anchor.parent.mapToItem(popupParent, anchor.x, anchor.y)
+            popupAnchor.parent = popupParent
+            popupAnchor.x = position.x
+            popupAnchor.y = position.y
+            popupAnchor.width = anchor.width
+            popupAnchor.height = anchor.height
+            closePolicy = T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutsideParent
+            popup(popupAnchor, 0, popupAnchor.height)
+        } else {
+            if (popupAnchor.parent) {
+                parent = popupAnchor.parent
+            }
+            closePolicy = T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+            popup()
+        }
     }
 
     StyledMenuItem {

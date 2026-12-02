@@ -53,8 +53,9 @@ Flickable {
     }
 
     contentHeight: column.implicitHeight + 24 + Appearance.sizes.playerBarClearance
-    boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: StyledScrollBar { topPadding: 3 + Appearance.sizes.topBarHeight }
+
+    OverscrollStretch { target: root }
 
     function reaches(top: real, height: real, slack: real): bool {
         return top + height > root.contentY - slack && top < root.contentY + root.height + slack
