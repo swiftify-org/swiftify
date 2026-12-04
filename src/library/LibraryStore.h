@@ -126,6 +126,8 @@ class LibraryStore : public QObject {
     Q_PROPERTY(bool canReorderPlaylist READ canReorderPlaylist NOTIFY playlistViewChanged FINAL)
 
     Q_PROPERTY(swiftify::SongListModel *savedSongs READ savedSongs CONSTANT FINAL)
+    Q_PROPERTY(swiftify::SongListModel *displayedSavedSongs READ displayedSavedSongs CONSTANT FINAL)
+    Q_PROPERTY(QString savedSongsFilterQuery READ savedSongsFilterQuery WRITE setSavedSongsFilterQuery NOTIFY savedSongsFilterChanged FINAL)
     Q_PROPERTY(swiftify::SongListModel *recentlyPlayed READ recentlyPlayed CONSTANT FINAL)
     Q_PROPERTY(swiftify::ArtistListModel *recommendedArtists READ recommendedArtists CONSTANT FINAL)
     Q_PROPERTY(swiftify::AlbumListModel *recommendedAlbums READ recommendedAlbums CONSTANT FINAL)
@@ -206,6 +208,9 @@ public:
     void setPlaylistSongsForTesting(const QList<Song> &songs) { setSongs(songs); }
 
     SongListModel *savedSongs() const { return m_savedSongs; }
+    SongListModel *displayedSavedSongs() const { return m_displayedSavedSongs; }
+    QString savedSongsFilterQuery() const { return m_savedSongsFilterQuery; }
+    void setSavedSongsFilterQuery(const QString &query);
     SongListModel *recentlyPlayed() const { return m_recentlyPlayed; }
     ArtistListModel *recommendedArtists() const { return m_recommendedArtists; }
     AlbumListModel *recommendedAlbums() const { return m_recommendedAlbums; }
@@ -297,6 +302,7 @@ signals:
     void playlistViewChanged();
     void searchChanged();
     void savedChanged();
+    void savedSongsFilterChanged();
     void savedSongTotalChanged();
     void loadingChanged();
     void playlistSaveFinished(bool ok);
@@ -327,6 +333,7 @@ private:
     void persistPins();
     void setSongs(const QList<Song> &songs);
     void refreshDisplayedSongs();
+    void refreshDisplayedSavedSongs();
     void refreshRecommendations();
     void persistSearchHistory();
     void setSearchHistory(const QList<Song> &songs);
@@ -386,6 +393,8 @@ private:
     bool m_sortReversed = false;
 
     SongListModel *m_savedSongs;
+    SongListModel *m_displayedSavedSongs;
+    QString m_savedSongsFilterQuery;
     SongListModel *m_recentlyPlayed;
     ArtistListModel *m_recommendedArtists;
     AlbumListModel *m_recommendedAlbums;

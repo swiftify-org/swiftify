@@ -33,6 +33,7 @@ Item {
     property bool windowControlsOnRight: false
     property bool inspectorShown: false
     readonly property bool onPlaylist: Library.page === Library.Page.Playlist && Library.selectedPlaylist.valid
+    readonly property bool onSavedSongs: Library.page === Library.Page.Songs
     readonly property bool searching: Session.libraryConnected && Library.page === Library.Page.Search
     readonly property bool compact: width < 600
     readonly property real buttonSize: width < 420 ? 26 : (compact ? 34 : 46)
@@ -261,19 +262,21 @@ Item {
         x: root.searchRightEdge - width
         anchors.verticalCenter: parent.verticalCenter
         z: editing ? 9 : 0
-        Reveal.shown: root.searching || root.onPlaylist
+        Reveal.shown: root.searching || root.onPlaylist || root.onSavedSongs
         width: {
             if (!visible)
                 return 0;
             return editing ? Math.max(40, Math.min(340, root.searchRightEdge - root.searchLeftEdge)) : root.reservedSearchWidth;
         }
         placeholder: root.searching ? qsTr("Search Spotify") : qsTr("Find in Playlist")
-        text: root.searching ? Library.searchQuery : Library.playlistFilterQuery
+        text: root.searching ? Library.searchQuery : (root.onSavedSongs ? Library.savedSongsFilterQuery : Library.playlistFilterQuery)
         onTextChanged: {
             if (root.searching) {
                 Library.searchQuery = text;
             } else if (root.onPlaylist) {
                 Library.playlistFilterQuery = text;
+            } else if (root.onSavedSongs) {
+                Library.savedSongsFilterQuery = text;
             }
         }
 
