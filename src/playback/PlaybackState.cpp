@@ -49,16 +49,20 @@ quint32 milliseconds(const QJsonValue &value)
 }
 
 QByteArray encode(const QList<Song> &queue, const QList<Song> &shuffled,
-                  const QList<Song> &history, const Song &current,
+                  const QList<Song> &userQueue, const QList<Song> &history,
+                  const Song &current, const std::optional<Song> &contextSong,
+                  bool playingFromUserQueue,
                   quint32 positionMs, quint32 durationMs, bool shuffle, int repeat)
 {
     if (!restorable(current)) return {};
-    auto found = std::find_if(queue.cbegin(), queue.cend(), [&](const Song &song) { return song.isSameInstance(current); });
+    const Song &anchor = playingFromUserQueue && contextSong ? *contextSong : current;
+    if (!restorable(anchor)) return {};
+    auto found = std::find_if(queue.cbegin(), queue.cend(), [&](const Song &song) { return song.isSameInstance(anchor); });
     const int originalIndex = found == queue.cend() ? -1 : int(std::distance(queue.cbegin(), found));
     // Bound disk/memory usage on exceptionally large queues; retain a window
-    // around the current occurrence, never accidentally omit the current song.
+    // around the current occurrence, never accidentally omit the anchor song.
     const int start = std::max(0, originalIndex - maximumQueue / 2);
-    const auto kept = originalIndex < 0 ? QList<Song> {current} : queue.mid(start, maximumQueue);
+    const auto kept = originalIndex < 0 ? QList<Song> {anchor} : queue.mid(start, maximumQueue);
     QJsonArray items;
     QHash<quint64, int> indices;
     for (const Song &song : kept) {
@@ -77,6 +81,10 @@ QByteArray encode(const QList<Song> &queue, const QList<Song> &shuffled,
     }
     // A snapshot with shuffle enabled must contain a complete permutation.
     for (int index = 0; index < items.size(); ++index) if (!seen.contains(index)) order.append(index);
+    QJsonArray queued;
+    for (const Song &song : userQueue.mid(0, maximumQueue)) {
+        if (restorable(song)) queued.append(song.toJson());
+    }
     QJsonArray previous;
     for (const Song &song : history.mid(std::max(0, int(history.size()) - 100))) {
         if (!restorable(song)) continue;
@@ -86,13 +94,15 @@ QByteArray encode(const QList<Song> &queue, const QList<Song> &shuffled,
             : QJsonObject {{QStringLiteral("song"), song.toJson()}});
     }
     const quint32 duration = durationMs > 0 ? durationMs : quint32(std::max(0, current.durationMs));
-    const auto state = QJsonObject {
+    auto state = QJsonObject {
         {QStringLiteral("version"), 1}, {QStringLiteral("queue"), items},
         {QStringLiteral("currentIndex"), originalIndex < 0 ? 0 : originalIndex - start},
         {QStringLiteral("shuffledOrder"), order}, {QStringLiteral("history"), previous},
         {QStringLiteral("positionMs"), qint64(duration > 0 ? std::min(positionMs, duration) : positionMs)},
         {QStringLiteral("durationMs"), qint64(duration)}, {QStringLiteral("shuffle"), shuffle},
         {QStringLiteral("repeat"), std::clamp(repeat, 0, 2)}};
+    if (!queued.isEmpty()) state.insert(QStringLiteral("userQueue"), queued);
+    if (playingFromUserQueue) state.insert(QStringLiteral("currentSong"), current.toJson());
     const QByteArray bytes = QJsonDocument(state).toJson(QJsonDocument::Compact);
     return bytes.size() <= maximumBytes ? bytes : QByteArray();
 }
@@ -124,6 +134,24 @@ std::optional<Snapshot> decode(const QByteArray &bytes)
         seen.insert(index);
         state.shuffled.append(state.queue.at(index));
     }
+    if (object.contains(QStringLiteral("userQueue"))) {
+        const auto rawUserQueue = object.value(QStringLiteral("userQueue"));
+        if (!rawUserQueue.isArray()) return {};
+        const auto queued = rawUserQueue.toArray();
+        if (queued.size() > maximumQueue) return {};
+        for (const auto &value : queued) {
+            const Song song = Song::fromJson(value.toObject());
+            if (!restorable(song)) return {};
+            state.userQueue.append(song);
+        }
+    }
+    if (object.contains(QStringLiteral("currentSong"))) {
+        const auto rawCurrent = object.value(QStringLiteral("currentSong"));
+        if (!rawCurrent.isObject()) return {};
+        const Song song = Song::fromJson(rawCurrent.toObject());
+        if (!restorable(song)) return {};
+        state.currentSong = song;
+    }
     const auto previous = object.value(QStringLiteral("history")).toArray();
     if (previous.size() > 100) return {};
     for (const auto &value : previous) {
@@ -137,7 +165,8 @@ std::optional<Snapshot> decode(const QByteArray &bytes)
         if (restorable(song)) state.history.append(song);
     }
     state.durationMs = milliseconds(object.value(QStringLiteral("durationMs")));
-    if (state.durationMs == 0) state.durationMs = quint32(std::max(0, state.queue.at(currentIndex).durationMs));
+    const int fallbackDuration = state.currentSong ? state.currentSong->durationMs : state.queue.at(currentIndex).durationMs;
+    if (state.durationMs == 0) state.durationMs = quint32(std::max(0, fallbackDuration));
     state.positionMs = milliseconds(object.value(QStringLiteral("positionMs")));
     if (state.durationMs > 0) state.positionMs = std::min(state.positionMs, state.durationMs);
     state.shuffle = object.value(QStringLiteral("shuffle")).toBool();

@@ -34,21 +34,97 @@ Item {
     readonly property int stepMs: 30
     readonly property int depth: 12
 
+    HoverHandler {
+        id: panelHover
+    }
+
     EmptyState {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 80
-        Reveal.shown: !Player.hasSong && Player.upNext.count === 0
+        Reveal.shown: !Player.hasSong && Player.queueEntries.count === 0
         scheme: root.scheme
         symbol: "queue_music"
         title: qsTr("Queue Empty")
         description: UiState.catchphrase
     }
 
+    Component {
+        id: sectionHeader
+
+        Item {
+            id: sectionRow
+
+            required property string section
+            readonly property bool isQueue: section === "queue"
+
+            width: list.width - list.leftMargin - list.rightMargin
+            height: 28
+
+            StyledText {
+                anchors.left: parent.left
+                anchors.leftMargin: 12
+                anchors.right: clearWrap.shown ? clearWrap.left : parent.right
+                anchors.rightMargin: clearWrap.shown ? 8 : 0
+                anchors.verticalCenter: parent.verticalCenter
+                text: sectionRow.isQueue ? qsTr("Next in Queue") : qsTr("Up Next")
+                elide: Text.ElideRight
+                font.pixelSize: Appearance.fontSize.smaller
+                font.weight: Font.Bold
+                color: Qt.rgba(1, 1, 1, 0.56)
+            }
+
+            Item {
+                id: clearWrap
+                readonly property bool shown: sectionRow.isQueue && (panelHover.hovered || clearButton.activeFocus)
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                width: clearButton.implicitWidth
+                height: clearButton.implicitHeight
+                visible: sectionRow.isQueue
+                opacity: shown ? 1 : 0
+                scale: shown ? 1 : 0.92
+
+                Behavior on opacity {
+                    ElementMoveFast {}
+                }
+                Behavior on scale {
+                    ElementMoveFast {}
+                }
+
+                RippleButton {
+                    id: clearButton
+                    scheme: root.scheme
+                    buttonRadius: Appearance.rounding.full
+                    topPadding: 0
+                    bottomPadding: 0
+                    leftPadding: 10
+                    rightPadding: 10
+                    implicitHeight: 24
+                    backgroundItem.implicitHeight: 24
+                    colBackground: "transparent"
+                    colBackgroundHover: Qt.rgba(1, 1, 1, 0.10)
+                    colRipple: Qt.rgba(1, 1, 1, 0.16)
+                    onClicked: Player.clearUserQueue()
+
+                    contentItem: StyledText {
+                        text: qsTr("Clear")
+                        font.pixelSize: Appearance.fontSize.smaller
+                        font.weight: Font.DemiBold
+                        color: Qt.rgba(1, 1, 1, 0.84)
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+        }
+    }
+
     ListView {
         id: list
         anchors.fill: parent
-        Reveal.shown: Player.hasSong || Player.upNext.count > 0
-        model: Player.upNext
+        Reveal.shown: Player.hasSong || Player.queueEntries.count > 0
+        model: Player.queueEntries
         spacing: 10
         topMargin: 30
         bottomMargin: 30
@@ -84,10 +160,14 @@ Item {
             }
         }
 
+        section.property: "section"
+        section.delegate: Player.userQueue.count > 0 ? sectionHeader : null
+
         delegate: ImmersiveQueueRow {
-            required property int index
+            required song
+            required property bool userQueued
             width: list.width - list.leftMargin - list.rightMargin
-            song: Player.upNext.at(index)
+            inUserQueue: userQueued
             scheme: root.scheme
             onClicked: Player.playFromQueue(song)
         }

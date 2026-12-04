@@ -3880,6 +3880,105 @@ private slots:
         QTRY_COMPARE(page->property("verticalOvershoot").toReal(), 0.0);
         QTRY_COMPARE(stretchTransform->property("yScale").toReal(), 1.0);
     }
+
+    void queuePanelUpdatesInPlaceAndRevealsClearOnFocus()
+    {
+        Rig rig;
+        Song localA;
+        localA.uri = QUrl::fromLocalFile(QStringLiteral("/music/queue-a.flac")).toString();
+        localA.name = QStringLiteral("Track A");
+        localA.artists = QStringLiteral("Artist A");
+        localA.durationMs = 180'000;
+        Song localB;
+        localB.uri = QUrl::fromLocalFile(QStringLiteral("/music/queue-b.flac")).toString();
+        localB.name = QStringLiteral("Track B");
+        localB.artists = QStringLiteral("Artist B");
+        localB.durationMs = 180'000;
+        Song queued;
+        queued.uri = QUrl::fromLocalFile(QStringLiteral("/music/queue-extra.flac")).toString();
+        queued.name = QStringLiteral("Original Queued");
+        queued.artists = QStringLiteral("Artist Q");
+        queued.durationMs = 180'000;
+
+        rig.player.play(localA, {localA, localB});
+        rig.player.playLast(queued);
+
+        const auto panel = rig.show(QStringLiteral("QueuePanel"));
+        QVERIFY(panel);
+        Rig::settle();
+        rig.render();
+
+        auto *list = panel->findChild<QQuickItem *>(QString(), Qt::FindDirectChildrenOnly);
+        Q_UNUSED(list);
+        QQuickItem *listView = nullptr;
+        for (QQuickItem *child : panel->childItems()) {
+            if (child->metaObject()->inherits(&QQuickItem::staticMetaObject)
+                && child->property("model").value<QObject *>() == rig.player.queueEntries()) {
+                listView = child;
+                break;
+            }
+        }
+        QVERIFY(listView);
+
+        // in-place dataChanged updates the existing QueueRow delegate via model roles
+        QQuickItem *firstRow = nullptr;
+        QMetaObject::invokeMethod(listView, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, firstRow), Q_ARG(int, 0));
+        QVERIFY(firstRow);
+        QCOMPARE(firstRow->property("song").value<Song>().name, QStringLiteral("Original Queued"));
+        QCOMPARE(firstRow->property("inUserQueue").toBool(), true);
+
+        Song updated = queued;
+        updated.name = QStringLiteral("Renamed Queued");
+        rig.player.refreshSongDetails({updated});
+        Rig::settle();
+        QCOMPARE(firstRow->property("song").value<Song>().name, QStringLiteral("Renamed Queued"));
+
+        // Clear button stays in focus chain and reveals when focused via Tab without hover
+        QQuickItem *clearButton = nullptr;
+        for (QQuickItem *item : panel->findChildren<QQuickItem *>()) {
+            const auto *content = item->property("contentItem").value<QQuickItem *>();
+            if (content && content->property("text").toString() == QStringLiteral("Clear")) {
+                clearButton = item;
+                break;
+            }
+        }
+        QVERIFY(clearButton);
+        QQuickItem *clearWrap = clearButton->parentItem();
+        QVERIFY(clearWrap);
+        QVERIFY(clearWrap->isVisible());
+        QVERIFY(!clearWrap->property("shown").toBool());
+
+        clearButton->forceActiveFocus(Qt::TabFocusReason);
+        Rig::settle();
+        QVERIFY(clearWrap->property("shown").toBool());
+        QTRY_VERIFY(clearWrap->opacity() > 0.9);
+
+        // Now Playing QueueRow remains enabled for right-click menu while ImmersiveQueueRow stays disabled
+        QQuickItem *headerItem = listView->property("headerItem").value<QQuickItem *>();
+        QVERIFY(headerItem);
+        QQuickItem *nowPlayingRow = nullptr;
+        for (QQuickItem *item : headerItem->findChildren<QQuickItem *>()) {
+            if (item->property("current").toBool()) {
+                nowPlayingRow = item;
+                break;
+            }
+        }
+        QVERIFY(nowPlayingRow);
+        QVERIFY(nowPlayingRow->isEnabled());
+
+        const auto immersive = rig.show(QStringLiteral("ImmersiveQueue"));
+        QVERIFY(immersive);
+        Rig::settle();
+        QQuickItem *immersiveCurrent = nullptr;
+        for (QQuickItem *item : immersive->findChildren<QQuickItem *>()) {
+            if (item->property("current").toBool()) {
+                immersiveCurrent = item;
+                break;
+            }
+        }
+        QVERIFY(immersiveCurrent);
+        QVERIFY(!immersiveCurrent->isEnabled());
+    }
 };
 
 QTEST_MAIN(ViewsTest)

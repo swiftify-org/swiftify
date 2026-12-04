@@ -91,8 +91,8 @@ private slots:
             "    SongOptionsMenu { id: songMenu }\n"
             "    Connections {\n"
             "        target: SongMenus\n"
-            "        function onRequested(song: song, allowsPlaylistRemoval: bool, anchor: Item) {\n"
-            "            songMenu.openFor(song, allowsPlaylistRemoval, anchor)\n"
+            "        function onRequested(song: song, allowsPlaylistRemoval: bool, allowsQueueRemoval: bool, anchor: Item) {\n"
+            "            songMenu.openFor(song, allowsPlaylistRemoval, allowsQueueRemoval, anchor)\n"
             "        }\n"
             "    }\n"
             "}\n",

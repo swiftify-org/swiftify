@@ -31,6 +31,7 @@ StyledMenu {
 
     property song song
     property bool allowsPlaylistRemoval: false
+    property bool allowsQueueRemoval: false
     readonly property bool saved: Library.savedRevision >= 0 && Library.isSaved(song.uri)
     property var editablePlaylists: []
     readonly property bool local: song.isLocalFile
@@ -41,13 +42,14 @@ StyledMenu {
 
     onClosed: currentAnchor = null
 
-    function openFor(target: song, allowsRemoval: bool, anchor: Item) {
+    function openFor(target: song, allowsRemoval: bool, allowsQueueRemove: bool, anchor: Item) {
         if (anchor && visible && currentAnchor === anchor) {
             close()
             return
         }
         song = target
         allowsPlaylistRemoval = allowsRemoval
+        allowsQueueRemoval = allowsQueueRemove
         editablePlaylists = target.isLocalFile ? LocalFiles.playlistChoices() : Library.editablePlaylists()
         currentAnchor = anchor
         const list = contentItem as ListView
@@ -135,7 +137,7 @@ StyledMenu {
         onTriggered: Player.playNext(root.song)
     }
     StyledMenuItem {
-        text: qsTr("Play Last")
+        text: qsTr("Add to Queue")
         symbol: "playlist_add"
         onTriggered: Player.playLast(root.song)
     }
@@ -177,7 +179,7 @@ StyledMenu {
     }
 
     StyledMenuSeparator {
-        visible: root.allowsPlaylistRemoval
+        visible: root.allowsPlaylistRemoval || root.allowsQueueRemoval
         height: visible ? implicitHeight : 0
     }
     StyledMenuItem {
@@ -187,5 +189,13 @@ StyledMenu {
         symbol: "delete"
         destructive: true
         onTriggered: Library.removeFromSelectedPlaylist(root.song)
+    }
+    StyledMenuItem {
+        visible: root.allowsQueueRemoval
+        height: visible ? implicitHeight : 0
+        text: qsTr("Remove from Queue")
+        symbol: "delete"
+        destructive: true
+        onTriggered: Player.removeFromUserQueue(root.song)
     }
 }

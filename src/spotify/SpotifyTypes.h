@@ -121,7 +121,7 @@ public:
     QString localPath() const { return isLocalFile() ? QUrl(uri).toLocalFile() : QString(); }
     /// the same occurrence, not merely the same track
     bool isSameInstance(const Song &other) const { return instanceId == other.instanceId; }
-    bool operator==(const Song &other) const { return instanceId == other.instanceId; }
+    bool operator==(const Song &) const = default;
 
     /// the base62 id at the end of the uri
     QString spotifyId() const;
