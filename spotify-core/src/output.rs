@@ -82,6 +82,17 @@ fn build_stereo_stream<F>(
 where
     F: FnMut(&mut [f32]) + Send + 'static,
 {
+    #[cfg(target_os = "windows")]
+    let fill = {
+        let mut fill = fill;
+        let mut priority = None;
+        move |out: &mut [f32]| {
+            if priority.is_none() {
+                priority = Some(crate::windows_priority::promote_output_thread());
+            }
+            fill(out);
+        }
+    };
     match (format, config.channels) {
         (cpal::SampleFormat::F32, 2) => {
             let mut fill = fill;
@@ -89,11 +100,11 @@ where
                 .build_output_stream::<f32, _, _>(config, move |data, _| fill(data), |_| {}, None)
                 .ok()
         }
-        (cpal::SampleFormat::F32, _) => mapped_stream::<f32, F>(device, config, fill),
-        (cpal::SampleFormat::I16, _) => mapped_stream::<i16, F>(device, config, fill),
-        (cpal::SampleFormat::I32, _) => mapped_stream::<i32, F>(device, config, fill),
-        (cpal::SampleFormat::U16, _) => mapped_stream::<u16, F>(device, config, fill),
-        (cpal::SampleFormat::F64, _) => mapped_stream::<f64, F>(device, config, fill),
+        (cpal::SampleFormat::F32, _) => mapped_stream::<f32, _>(device, config, fill),
+        (cpal::SampleFormat::I16, _) => mapped_stream::<i16, _>(device, config, fill),
+        (cpal::SampleFormat::I32, _) => mapped_stream::<i32, _>(device, config, fill),
+        (cpal::SampleFormat::U16, _) => mapped_stream::<u16, _>(device, config, fill),
+        (cpal::SampleFormat::F64, _) => mapped_stream::<f64, _>(device, config, fill),
         _ => None,
     }
 }

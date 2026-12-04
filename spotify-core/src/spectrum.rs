@@ -539,6 +539,10 @@ fn raise_decoder_priority() {
             pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        crate::windows_priority::promote_decoder_thread();
+    }
 }
 
 impl Sink for SpectrumSink {

@@ -39,6 +39,7 @@ public:
     ~WindowsIntegration() override;
 
     static void initializeProcess();
+    static void disablePowerThrottling(void *processHandle);
     static void setNativeTitleBar(QWindow *window, bool enabled);
     void setWindow(QWindow *window);
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;
