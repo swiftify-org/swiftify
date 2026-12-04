@@ -250,9 +250,40 @@ struct WindowsIntegration::Native {
     }
 };
 
+void WindowsIntegration::disablePowerThrottling(void *processHandle)
+{
+    if (!processHandle) {
+        return;
+    }
+    using SetProcessInfo = BOOL (WINAPI *)(HANDLE, DWORD, LPVOID, DWORD);
+    static const auto setProcessInfo = reinterpret_cast<SetProcessInfo>(
+        GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetProcessInformation"));
+    if (!setProcessInfo) {
+        return;
+    }
+    struct PowerThrottlingState {
+        ULONG version;
+        ULONG controlMask;
+        ULONG stateMask;
+    };
+    // PROCESS_INFORMATION_CLASS::ProcessPowerThrottling (processthreadsapi.h)
+    constexpr DWORD kProcessPowerThrottling = 4;
+    constexpr ULONG kCurrentVersion = 1;
+    constexpr ULONG kExecutionSpeed = 0x1;
+    constexpr ULONG kIgnoreTimerResolution = 0x4;
+
+    // set separately so windows 10 (which rejects IGNORE_TIMER_RESOLUTION)
+    // still disables EcoQoS execution-speed throttling
+    for (const ULONG flag : {kExecutionSpeed, kIgnoreTimerResolution}) {
+        PowerThrottlingState state {kCurrentVersion, flag, 0};
+        setProcessInfo(static_cast<HANDLE>(processHandle), kProcessPowerThrottling, &state, sizeof(state));
+    }
+}
+
 void WindowsIntegration::initializeProcess()
 {
     SetCurrentProcessExplicitAppUserModelID(L"dev.addenator.Swiftify.Qt");
+    disablePowerThrottling(GetCurrentProcess());
     const HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
     if ((err && err != INVALID_HANDLE_VALUE && GetFileType(err) != FILE_TYPE_UNKNOWN)
         || AttachConsole(ATTACH_PARENT_PROCESS)) {

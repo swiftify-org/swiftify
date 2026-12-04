@@ -50,6 +50,8 @@ pub mod local;
 mod output;
 mod playlist;
 mod spectrum;
+#[cfg(target_os = "windows")]
+mod windows_priority;
 
 use dsp::{EQ_BAND_COUNT, SharedDsp};
 use rodio::Source;
