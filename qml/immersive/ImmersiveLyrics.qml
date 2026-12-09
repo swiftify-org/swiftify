@@ -22,14 +22,12 @@ import QtQuick.Effects
 import Swiftify
 
 // the immersive lyrics (FullscreenLyrics): large bold lines, the sung one
-// bright and glowing in the cover's first colour, kept in the middle, the
-// column fading out at its edges. clicking a synchronised line flashes it and
-// seeks there.
+// bright and picked out by a pill, kept in the middle, the column fading out
+// at its edges. clicking a synchronised line flashes it and seeks there.
 Item {
     id: root
 
     property MaterialScheme scheme: PlayerStyle.darkScheme
-    readonly property color glow: Qt.rgba(PlayerStyle.primary.r, PlayerStyle.primary.g, PlayerStyle.primary.b, 0.5)
 
     Column {
         anchors.centerIn: parent
@@ -140,17 +138,13 @@ Item {
 
             required property int index
             required property string words
+            required property string romaji
             required property int startTimeMs
             readonly property bool active: !Player.lyricsSynchronized || Player.activeLyricIndex === index
             property bool highlighted: false
-            property real glowStrength: active ? 1 : 0
-
-            Behavior on glowStrength {
-                NumberAnimation { duration: Appearance.duration(320); easing.type: Easing.InOutQuad }
-            }
 
             width: list.width - list.leftMargin - list.rightMargin
-            height: label.implicitHeight + 16
+            height: label.implicitHeight + (romajiLabel.visible ? romajiLabel.implicitHeight + 4 : 0) + 16
 
             property real lag: 0
             transform: Translate { y: line.lag }
@@ -186,6 +180,10 @@ Item {
             }
 
 
+            // no effect goes on the letters themselves: filtering a text
+            // layer leaves a soft fringe on every glyph, which reads as
+            // blurry text at any zoom. the label is painted straight into
+            // the scene, so its edges stay crisp.
             // the sung line sits on a scalloped pill
             WavyPill {
                 objectName: "lyricHighlight"
@@ -217,7 +215,7 @@ Item {
                 rightPadding: 24
                 topPadding: 14
                 bottomPadding: 14
-                text: line.words.length > 0 ? line.words : "♪"
+                text: line.words.length > 0 ? (Settings.lyricsRomajiMode === "full" && line.romaji.length > 0 ? line.romaji : line.words) : "♪"
                 wrapMode: Text.Wrap
                 font.pixelSize: 30
                 font.weight: Font.Bold
@@ -227,17 +225,20 @@ Item {
                 Behavior on opacity {
                     NumberAnimation { duration: Appearance.duration(320); easing.type: Easing.InOutQuad }
                 }
+            }
 
-                layer.enabled: line.glowStrength > 0.01
-                layer.effect: MultiEffect {
-                    shadowEnabled: true
-                    shadowColor: root.glow
-                    shadowOpacity: line.glowStrength
-                    shadowBlur: 1
-                    blurMax: 24
-                    shadowHorizontalOffset: 0
-                    shadowVerticalOffset: 0
-                }
+            StyledText {
+                id: romajiLabel
+                anchors.top: label.bottom
+                anchors.topMargin: -8
+                width: parent.width
+                leftPadding: 24
+                rightPadding: 24
+                visible: Settings.lyricsRomajiMode === "partial" && line.romaji.length > 0
+                text: line.romaji
+                wrapMode: Text.Wrap
+                font.pixelSize: 16
+                color: Qt.rgba(1, 1, 1, line.active ? 0.72 : 0.28)
             }
 
             Timer {
