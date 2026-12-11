@@ -10,6 +10,22 @@ linux, macos and windows.
 - for anything bigger than a fix, open an issue first and say what you want to change
 - branch off an up to date `main`
 
+## A summary of the contributing rules
+- **open an issue** for everything bigger than a fix
+- **pull from main** before submitting PRs so your code is up to date
+- **run tests** on every change to make sure you did not break anything else
+- **mark AI generated work** so human and AI made work stays transparent
+- **follow the commit format** so its easier to sort
+- **do not submit bulk PRs**. only one feature per PR
+- **say what changed and how** so we know exactly what happened. first a rough description then more detailed
+- **attach screenshots** on UI changes
+
+## Agreement
+
+by opening a pull request you confirm that you have read this file and agree to these rules.
+we reserve the right to deny any PRs not following the rules outlined in this file.
+closing is not a judgement of you. feel free to open another PR once it follows the rules
+
 ## Building
 
 the requirements and the steps for each platform are in the
