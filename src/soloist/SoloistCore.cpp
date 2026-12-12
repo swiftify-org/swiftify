@@ -1050,6 +1050,11 @@ bool SoloistCore::sessionIsValid() const
     return m_fallback->sessionIsValid();
 }
 
+void SoloistCore::analyseLive(const float *samples, qsizetype count, float outputGain)
+{
+    m_fallback->analyseLive(samples, count, outputGain);
+}
+
 void SoloistCore::setSpectrumEnabled(bool enabled)
 {
     m_fallback->setSpectrumEnabled(enabled);

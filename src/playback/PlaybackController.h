@@ -28,6 +28,7 @@
 #include <QDateTime>
 #include <QDeadlineTimer>
 #include <QObject>
+#include <QPointer>
 #include <QTimer>
 #include <QtQml/qqmlregistration.h>
 
@@ -40,6 +41,7 @@ class QJSEngine;
 namespace swiftify {
 
 class ErrorCenter;
+class LocalVideoPlayer;
 class PlaybackCore;
 class Settings;
 class SpotifySession;
@@ -97,6 +99,10 @@ class PlaybackController : public QObject {
     Q_PROPERTY(bool loadingPulseVisible READ isLoadingPulseVisible NOTIFY analysisActiveChanged FINAL)
     /// a window showing visualizers is on screen and not covered
     Q_PROPERTY(bool visualizerPresentationActive READ isVisualizerPresentationActive WRITE setVisualizerPresentationActive NOTIFY analysisActiveChanged FINAL)
+    /// true once a video frame has rendered onto the attached immersive video output
+    Q_PROPERTY(bool videoReady READ isVideoReady NOTIFY videoReadyChanged FINAL)
+    /// natural width / height ratio of the currently playing local video
+    Q_PROPERTY(qreal videoAspectRatio READ videoAspectRatio NOTIFY videoAspectRatioChanged FINAL)
 
 public:
     enum class RepeatMode { Off, All, One };
@@ -161,6 +167,10 @@ public:
     bool isLoadingPulseVisible() const { return m_visualizersEnabled && m_presentationActive; }
     bool isVisualizerPresentationActive() const { return m_presentationActive; }
     void setVisualizerPresentationActive(bool active);
+    bool isVideoReady() const;
+    qreal videoAspectRatio() const;
+    Q_INVOKABLE void attachVideoOutput(QObject *videoOutput);
+    Q_INVOKABLE void detachVideoOutput(QObject *videoOutput);
 
     // --- actions ---------------------------------------------------------------
 
@@ -234,6 +244,8 @@ signals:
     void panelsChanged();
     void sleepTimerChanged();
     void analysisActiveChanged();
+    void videoReadyChanged();
+    void videoAspectRatioChanged();
     /// a song started from search results, for the search history
     void playedFromSearch(const swiftify::Song &song);
     /// state the system media session reflects changed
@@ -250,6 +262,8 @@ private:
     QCoro::Task<> runLoadLyrics(Song song, CancelToken token);
     void cancelPlaybackRequest();
     void silenceWithdrawnPlayback();
+    LocalVideoPlayer *ensureVideoPlayer();
+    void stopVideoPlayer();
     void handleEndOfTrack();
     void pollPlayback();
     void syncPositionAndDuration();
@@ -369,6 +383,10 @@ private:
     bool m_presentationActive = true;
     bool m_analysisActive = false;
     bool m_loadingPulseWasVisible = true;
+
+    LocalVideoPlayer *m_video = nullptr;
+    QPointer<QObject> m_pendingVideoOutput;
+    bool m_videoActive = false;
 };
 
 } // namespace swiftify
