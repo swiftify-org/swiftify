@@ -181,6 +181,58 @@ private slots:
         QVERIFY(library.sources().isEmpty());
     }
 
+    void songsAreGroupedByFolder()
+    {
+        QTemporaryDir music;
+        QTemporaryDir storage;
+        QDir root(music.path());
+        QVERIFY(root.mkpath(QStringLiteral("Rock")));
+        QVERIFY(root.mkpath(QStringLiteral("Ambient")));
+        QVERIFY(root.mkpath(QStringLiteral("SetA/Bonus")));
+        QVERIFY(root.mkpath(QStringLiteral("SetB/Bonus")));
+
+        // artist order would put Alpha (Rock) ahead of Zeta (Ambient); folder
+        // grouping keeps every folder together instead
+        writeTaggedWav(music.filePath(QStringLiteral("Rock/a.wav")),
+                       {{"INAM", "Alpha"}, {"IART", "Alpha Band"}, {"IPRD", "First"}, {"IPRT", "1"}});
+        writeTaggedWav(music.filePath(QStringLiteral("Rock/b.wav")),
+                       {{"INAM", "Omega"}, {"IART", "Omega Band"}, {"IPRD", "Last"}, {"IPRT", "1"}});
+        writeTaggedWav(music.filePath(QStringLiteral("Ambient/z.wav")),
+                       {{"INAM", "Drift"}, {"IART", "Zeta"}, {"IPRD", "Calm"}, {"IPRT", "1"}});
+        // two distinct folders sharing a basename stay separate in path order
+        writeTaggedWav(music.filePath(QStringLiteral("SetB/Bonus/two.wav")),
+                       {{"INAM", "Beta Bonus"}, {"IART", "Beta"}, {"IPRD", "Extras"}, {"IPRT", "1"}});
+        writeTaggedWav(music.filePath(QStringLiteral("SetA/Bonus/one.wav")),
+                       {{"INAM", "Gamma Bonus"}, {"IART", "Gamma"}, {"IPRD", "Extras"}, {"IPRT", "1"}});
+
+        Settings settings(storage.filePath(QStringLiteral("swiftify.conf")));
+        LocalLibrary library(&settings, nullptr, storage.path());
+        QSignalSpy scanned(&library, &LocalLibrary::scanned);
+        QCOMPARE(library.addSources({QUrl::fromLocalFile(music.path())}), 1);
+        QVERIFY(scanned.wait(5000));
+
+        const SongListModel *model = library.songs();
+        QCOMPARE(model->count(), 5);
+        QCOMPARE(namesOf(model->songs()),
+                 (QStringList {"Drift", "Gamma Bonus", "Beta Bonus", "Alpha", "Omega"}));
+
+        const auto role = [&](int row, SongListModel::Role r) {
+            return model->data(model->index(row), r).toString();
+        };
+        QCOMPARE(role(0, SongListModel::FolderNameRole), QStringLiteral("Ambient"));
+        QCOMPARE(role(1, SongListModel::FolderNameRole), QStringLiteral("Bonus"));
+        QCOMPARE(role(2, SongListModel::FolderNameRole), QStringLiteral("Bonus"));
+        QVERIFY(role(1, SongListModel::FolderPathRole) != role(2, SongListModel::FolderPathRole));
+        QCOMPARE(role(3, SongListModel::FolderNameRole), QStringLiteral("Rock"));
+        QCOMPARE(role(4, SongListModel::FolderNameRole), QStringLiteral("Rock"));
+        QCOMPARE(role(3, SongListModel::FolderPathRole), role(4, SongListModel::FolderPathRole));
+
+        QCOMPARE(library.folderName(role(0, SongListModel::FolderPathRole)), QStringLiteral("Ambient"));
+        QCOMPARE(library.folderName(role(0, SongListModel::FolderPathRole) + QStringLiteral("/")),
+                 QStringLiteral("Ambient"));
+        QCOMPARE(library.folderName(QStringLiteral("/")), QStringLiteral("/"));
+    }
+
     void playlistsHoldCopiesOfTheirOwn()
     {
         QTemporaryDir music;

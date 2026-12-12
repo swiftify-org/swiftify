@@ -34,6 +34,59 @@ SongListPage {
     emptyTitle: LocalFiles.sources.length === 0 ? qsTr("No Local Files Yet") : qsTr("No Music Found")
     emptyDescription: LocalFiles.sources.length === 0 ? qsTr("Add a folder of music, or drop files onto the window.") : qsTr("The folders you added hold no music Swiftify can play.")
 
+    section.property: "folderPath"
+    section.criteria: ViewSection.FullString
+    section.delegate: Item {
+        id: folderHeader
+        objectName: "folderSectionHeader"
+
+        required property string section
+
+        width: root.width
+        height: 40
+        z: 0.8
+
+        Item {
+            x: root.margin
+            width: Math.max(0, root.width - 2 * root.margin)
+            height: parent.height
+
+            StyledText {
+                id: folderLabel
+                objectName: "folderSectionLabel"
+                anchors.centerIn: parent
+                anchors.verticalCenterOffset: 4
+                width: Math.min(implicitWidth, Math.max(0, parent.width - 48))
+                horizontalAlignment: Text.AlignHCenter
+                text: LocalFiles.folderName(folderHeader.section)
+                elide: Text.ElideRight
+                font.pixelSize: Appearance.fontSize.smaller
+                font.weight: Font.DemiBold
+                color: Appearance.colors.onSurfaceVariant
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: folderLabel.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: folderLabel.verticalCenter
+                height: 1
+                visible: width > 8
+                color: Appearance.colors.outlineVariant
+            }
+
+            Rectangle {
+                anchors.left: folderLabel.right
+                anchors.leftMargin: 12
+                anchors.right: parent.right
+                anchors.verticalCenter: folderLabel.verticalCenter
+                height: 1
+                visible: width > 8
+                color: Appearance.colors.outlineVariant
+            }
+        }
+    }
+
     MusicPicker {
         id: picker
     }

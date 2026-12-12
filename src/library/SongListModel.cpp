@@ -51,6 +51,8 @@ QVariant SongListModel::data(const QModelIndex &index, int role) const
     case DurationMsRole: return song.durationMs;
     case ExplicitRole: return song.isExplicit;
     case AlbumIdRole: return song.albumId;
+    case FolderPathRole: return song.folderPath();
+    case FolderNameRole: return song.folderName();
     default: return {};
     }
 }
@@ -68,6 +70,8 @@ QHash<int, QByteArray> SongListModel::roleNames() const
         {DurationMsRole, "durationMs"},
         {ExplicitRole, "isExplicit"},
         {AlbumIdRole, "albumId"},
+        {FolderPathRole, "folderPath"},
+        {FolderNameRole, "folderName"},
     };
 }
 

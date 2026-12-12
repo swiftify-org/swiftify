@@ -125,6 +125,8 @@ public:
     Q_INVOKABLE void removeSource(const QString &path);
     /// searches every source again, for files added, changed or gone
     Q_INVOKABLE void rescan();
+    /// the display name of a folder path, for grouping headers
+    Q_INVOKABLE QString folderName(const QString &folderPath) const;
 
 signals:
     void sourcesChanged();
@@ -154,7 +156,7 @@ private:
     static ScanResult scan(const QStringList &sources, QHash<QString, Entry> known, const QString &artworkDirectory,
                            const QString &cachePath);
     static Song songFor(const QString &path, const QJsonObject &tags);
-    /// the songs among `entries`, by artist and album, then track
+    /// the songs among `entries`, grouped by folder, then by artist, album and track
     static QList<Song> songsFrom(const QHash<QString, Entry> &entries);
     struct StoredPlaylist {
         QString id;

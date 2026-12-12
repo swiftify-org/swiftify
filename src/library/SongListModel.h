@@ -49,6 +49,8 @@ public:
         DurationMsRole,
         ExplicitRole,
         AlbumIdRole,
+        FolderPathRole,
+        FolderNameRole,
     };
     Q_ENUM(Role)
 

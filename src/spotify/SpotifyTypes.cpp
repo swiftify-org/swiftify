@@ -18,6 +18,8 @@
 
 #include "spotify/SpotifyTypes.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 
 #include <atomic>
@@ -57,6 +59,22 @@ Artist Artist::fromJson(const QJsonObject &object)
 Song::Song()
     : instanceId(nextInstanceId())
 {
+}
+
+QString Song::folderPath() const
+{
+    const QString path = localPath();
+    return path.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(path).path());
+}
+
+QString Song::folderName() const
+{
+    const QString folder = folderPath();
+    if (folder.isEmpty()) {
+        return {};
+    }
+    const QString name = QFileInfo(folder).fileName();
+    return name.isEmpty() ? folder : name;
 }
 
 QString Song::spotifyId() const

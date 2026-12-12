@@ -3284,6 +3284,44 @@ private slots:
         QVERIFY(publicRow()->isVisible());
     }
 
+    void localTracksViewShowsFolderHeaders()
+    {
+        Rig rig;
+        Song first;
+        first.uri = QUrl::fromLocalFile(QStringLiteral("/music/Ambient/01.flac")).toString();
+        first.name = QStringLiteral("Still Water");
+        first.artists = QStringLiteral("Zeta");
+        first.albumName = QStringLiteral("Calm");
+        first.durationMs = 180'000;
+
+        Song second;
+        second.uri = QUrl::fromLocalFile(QStringLiteral("/music/Rock/01.mp3")).toString();
+        second.name = QStringLiteral("Thunder");
+        second.artists = QStringLiteral("Alpha");
+        second.albumName = QStringLiteral("Loud");
+        second.durationMs = 200'000;
+
+        rig.localFiles.songs()->setSongs({first, second});
+        const auto page = rig.show(QStringLiteral("LocalTracksView"));
+        QVERIFY(page);
+
+        QList<QQuickItem *> labels;
+        const std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+            if (item->objectName() == QLatin1StringView("folderSectionLabel") && item->isVisible()) {
+                labels.append(item);
+            }
+            for (QQuickItem *child : item->childItems()) {
+                collect(child);
+            }
+        };
+        QTRY_VERIFY((labels.clear(), collect(page.get()), labels.size() == 2));
+        std::sort(labels.begin(), labels.end(), [&](QQuickItem *a, QQuickItem *b) {
+            return a->mapToItem(page.get(), QPointF {}).y() < b->mapToItem(page.get(), QPointF {}).y();
+        });
+        QCOMPARE(labels.at(0)->property("text").toString(), QStringLiteral("Ambient"));
+        QCOMPARE(labels.at(1)->property("text").toString(), QStringLiteral("Rock"));
+    }
+
     void aNarrowWindowClosesItsRightPanels()
     {
         Rig rig;

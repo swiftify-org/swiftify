@@ -154,6 +154,16 @@ bool LocalLibrary::isMusicFile(const QString &path)
     return kMusicExtensions.contains(QFileInfo(path).suffix().toLower());
 }
 
+QString LocalLibrary::folderName(const QString &folderPath) const
+{
+    const QString cleaned = QDir::cleanPath(folderPath);
+    if (cleaned.isEmpty()) {
+        return {};
+    }
+    const QString name = QFileInfo(cleaned).fileName();
+    return name.isEmpty() ? cleaned : name;
+}
+
 int LocalLibrary::addSources(const QList<QUrl> &urls)
 {
     QStringList sources = m_sources;
@@ -334,6 +344,8 @@ QList<Song> LocalLibrary::songsFrom(const QHash<QString, Entry> &entries)
 {
     struct Found {
         Song song;
+        QString folderName;
+        QString folderPath;
         QString albumArtist;
         int disc = 0;
         int track = 0;
@@ -343,7 +355,10 @@ QList<Song> LocalLibrary::songsFrom(const QHash<QString, Entry> &entries)
         if (it->tags.isEmpty()) {
             continue;
         }
-        Found item {songFor(it.key(), it->tags), text(it->tags, "albumArtist"),
+        Song song = songFor(it.key(), it->tags);
+        const QString folderPath = song.folderPath();
+        const QString folderName = song.folderName();
+        Found item {std::move(song), folderName, folderPath, text(it->tags, "albumArtist"),
                     it->tags.value(QStringLiteral("discNumber")).toInt(),
                     it->tags.value(QStringLiteral("trackNumber")).toInt()};
         if (item.albumArtist.isEmpty()) {
@@ -352,11 +367,17 @@ QList<Song> LocalLibrary::songsFrom(const QHash<QString, Entry> &entries)
         found.append(item);
     }
 
-    // by artist and album, then in the album's own order
+    // grouped by folder, then by artist and album in the album's own order
     QCollator collator;
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
     std::sort(found.begin(), found.end(), [&](const Found &a, const Found &b) {
+        if (const int folder = collator.compare(a.folderName, b.folderName); folder != 0) {
+            return folder < 0;
+        }
+        if (const int path = collator.compare(a.folderPath, b.folderPath); path != 0) {
+            return path < 0;
+        }
         if (const int artist = collator.compare(a.albumArtist, b.albumArtist); artist != 0) {
             return artist < 0;
         }

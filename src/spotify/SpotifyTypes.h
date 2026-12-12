@@ -119,6 +119,10 @@ public:
     /// its uri is the file's own url, file:///...
     bool isLocalFile() const { return uri.startsWith(QLatin1StringView("file:")); }
     QString localPath() const { return isLocalFile() ? QUrl(uri).toLocalFile() : QString(); }
+    /// the folder holding this local file, empty for spotify tracks
+    QString folderPath() const;
+    /// the display name of the folder holding this local file
+    QString folderName() const;
     /// the same occurrence, not merely the same track
     bool isSameInstance(const Song &other) const { return instanceId == other.instanceId; }
     bool operator==(const Song &) const = default;
