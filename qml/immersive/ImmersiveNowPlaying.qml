@@ -45,9 +45,12 @@ Item {
     property real artworkSize: compactHorizontal ? Math.min(240, Math.max(0, layout.contentHeight - 16), width * 0.36)
                                                  : layout.artworkSize
     readonly property real videoAspect: Player.videoAspectRatio > 0 ? Player.videoAspectRatio : (16 / 9)
-    readonly property real maxVideoWidth: compactHorizontal ? Math.max(0, width * 0.44) : width
-    readonly property real maxVideoHeight: compactHorizontal ? Math.min(240, Math.max(0, layout.contentHeight - 16))
-                                                             : layout.artworkSize
+    readonly property real stageSpacing: showsVideo ? 18 : layout.contentSpacing
+    readonly property real detailsSpacing: compactHorizontal ? 8 : (showsVideo ? 10 : layout.contentSpacing)
+    readonly property real maxVideoWidth: compactHorizontal ? Math.max(0, width * 0.5) : width
+    readonly property real maxVideoHeight: compactHorizontal
+        ? Math.max(0, (layout.contentHeight - 16) * 0.88)
+        : Math.max(0, (layout.contentHeight - details.implicitHeight - stageSpacing) * 0.86)
     readonly property real videoWidth: {
         if (maxVideoWidth <= 0 || maxVideoHeight <= 0) {
             return 0
@@ -58,7 +61,9 @@ Item {
     readonly property real stageWidth: showsVideo ? videoWidth : artworkSize
     readonly property real stageHeight: showsVideo ? videoHeight : artworkSize
     readonly property real innerSize: showsRing ? artworkSize * ring.innerRadiusRatio : artworkSize
-    readonly property real artworkRadius: Math.max(18, (showsVideo ? Math.min(videoWidth, videoHeight) : innerSize) * 0.055)
+    readonly property real artworkRadius: showsVideo
+        ? Math.max(16, Math.min(24, Math.min(videoWidth, videoHeight) * 0.045))
+        : Math.max(18, innerSize * 0.055)
     /// the song the title and artist show, which over a crossfade changes
     /// once the old one has faded out
     property song shownSong
@@ -105,7 +110,7 @@ Item {
     component Control: TransportButton {
         anchors.verticalCenter: parent ? parent.verticalCenter : undefined
         scheme: root.scheme
-        size: root.compactHorizontal ? 36 : 40
+        size: root.compactHorizontal || root.showsVideo ? 36 : 40
         iconSize: 24
         fillWhenToggled: false
         iconColor: toggled ? root.scheme.primary : "white"
@@ -128,7 +133,7 @@ Item {
         id: content
         width: root.width
         implicitHeight: root.compactHorizontal ? Math.max(root.stageHeight, details.implicitHeight)
-                                                : root.stageHeight + root.layout.contentSpacing + details.implicitHeight
+                                                : root.stageHeight + root.stageSpacing + details.implicitHeight
 
         Item {
             id: artwork
@@ -293,15 +298,15 @@ Item {
             id: details
             objectName: "immersiveDetails"
             x: root.compactHorizontal ? root.stageWidth + 24 : 0
-            y: root.compactHorizontal ? (content.height - height) / 2 : root.stageHeight + root.layout.contentSpacing
+            y: root.compactHorizontal ? (content.height - height) / 2 : root.stageHeight + root.stageSpacing
             width: root.compactHorizontal ? Math.max(0, content.width - x) : content.width
-            spacing: root.compactHorizontal ? 8 : root.layout.contentSpacing
+            spacing: root.detailsSpacing
 
             Column {
                 id: metadata
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: Math.min(root.metadataWidth, details.width)
-                spacing: root.compactHorizontal ? 2 : 5
+                spacing: root.compactHorizontal || root.showsVideo ? 2 : 5
 
                 layer.enabled: true
                 layer.textureSize: Qt.size(Math.ceil(width * (Settings.zoom > 0 ? Settings.zoom : 1) * (Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1)),
@@ -320,10 +325,10 @@ Item {
                 ScrollingText {
                     objectName: "immersiveTitle"
                     width: parent.width
-                    height: root.compactHorizontal ? 52 : root.layout.titleHeight
+                    height: root.compactHorizontal ? 52 : (root.showsVideo ? 36 : root.layout.titleHeight)
                     text: root.shownSong.name
                     horizontalAlignment: Text.AlignHCenter
-                    font.pixelSize: root.compactHorizontal ? 24 : root.layout.titleFontSize
+                    font.pixelSize: root.compactHorizontal ? 24 : (root.showsVideo ? 22 : root.layout.titleFontSize)
                     font.weight: Font.Bold
                     color: "white"
                     rounded: true
@@ -383,7 +388,7 @@ Item {
             Item {
                 id: progress
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: Math.min(details.width, root.compactHorizontal ? details.width : Math.max(320, Math.min(root.stageWidth, 460) + 80))
+                width: Math.min(details.width, root.compactHorizontal ? details.width : Math.max(360, Math.min(root.stageWidth, 560) + 40))
                 height: 18
 
 
@@ -453,7 +458,7 @@ Item {
                 // one while music plays, in white here
                 Item {
                     anchors.verticalCenter: parent.verticalCenter
-                    width: root.compactHorizontal ? 52 : 60
+                    width: root.compactHorizontal || root.showsVideo ? 48 : 60
                     height: width
 
                     SoftShadow {
@@ -469,7 +474,7 @@ Item {
                         color: "white"
                         hoverColor: "#ececec"
                         iconColor: "black"
-                        iconSize: 32
+                        iconSize: root.showsVideo ? 28 : 32
                         onClicked: Player.togglePlayback()
                     }
                 }

@@ -51,14 +51,14 @@ bool hasFfmpeg()
 }
 
 bool generateVideoFile(const QString &path, int width, int height, double durationSec,
-                       const QString &title = {}, const QString &artist = {})
+                       const QString &title = {}, const QString &artist = {}, int sampleRate = 44100)
 {
     QStringList args {
         QStringLiteral("-y"),
         QStringLiteral("-f"), QStringLiteral("lavfi"),
         QStringLiteral("-i"), QStringLiteral("color=c=dodgerblue:s=%1x%2:d=%3:r=24").arg(width).arg(height).arg(durationSec),
         QStringLiteral("-f"), QStringLiteral("lavfi"),
-        QStringLiteral("-i"), QStringLiteral("sine=frequency=440:duration=%1:sample_rate=44100").arg(durationSec),
+        QStringLiteral("-i"), QStringLiteral("sine=frequency=440:duration=%1:sample_rate=%2").arg(durationSec).arg(sampleRate),
         QStringLiteral("-c:v"), QStringLiteral("libx264"),
         QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
         QStringLiteral("-c:a"), QStringLiteral("aac"),
@@ -353,12 +353,32 @@ private slots:
         QVERIFY(!imm->property("showsSpectrum").toBool());
         QVERIFY(!nowPlaying->property("showsRing").toBool());
 
-        // video frame preserves 16:9 aspect ratio (wider than tall, not square)
+        // video frame preserves 16:9 aspect ratio and is large enough for comfortable viewing,
+        // with details pushed down cleanly below it and still inside the window
+        auto *details = root->findChild<QQuickItem *>(QStringLiteral("immersiveDetails"));
+        QVERIFY(details);
         const qreal vw = videoFrame->width();
         const qreal vh = videoFrame->height();
         QVERIFY(vw > 0 && vh > 0);
         QVERIFY2(std::abs((vw / vh) - (16.0 / 9.0)) < 0.05,
                  qPrintable(QStringLiteral("expected 16:9 frame, got %1x%2").arg(vw).arg(vh)));
+        QVERIFY2(vh >= 360 && vh <= 450 && vw >= 640,
+                 qPrintable(QStringLiteral("expected balanced large video on 1280x780, got %1x%2").arg(vw).arg(vh)));
+        QVERIFY2(details->y() >= vh,
+                 qPrintable(QStringLiteral("expected details below video: details.y=%1, vh=%2").arg(details->y()).arg(vh)));
+        QVERIFY2(details->y() + details->height() <= imm->height(),
+                 qPrintable(QStringLiteral("details overflowed bottom: %1 > %2").arg(details->y() + details->height()).arg(imm->height())));
+
+        // on a 1920x1080 window the video scales up cleanly with breathing room
+        auto *rootItem = qobject_cast<QQuickItem *>(root.get());
+        rootItem->setSize(QSizeF(1920, 1080));
+        QCoreApplication::processEvents();
+        QVERIFY2(videoFrame->height() >= 580 && videoFrame->width() >= 1020,
+                 qPrintable(QStringLiteral("expected large video on 1920x1080, got %1x%2")
+                                .arg(videoFrame->width())
+                                .arg(videoFrame->height())));
+        rootItem->setSize(QSizeF(1280, 780));
+        QCoreApplication::processEvents();
 
         // switch back to audio song: visualizers and album cover return
         rig.player.play(audio, {audio, video});
@@ -414,6 +434,70 @@ private slots:
         player.cycleRepeatMode(); // Off
         QCOMPARE(player.repeatMode(), PlaybackController::RepeatMode::Off);
         QTRY_VERIFY_WITH_TIMEOUT(player.currentSong().uri == nextAudio.uri, 5'000);
+        auto call = core.take(QStringLiteral("playFile"));
+        QVERIFY(call);
+        call->succeed();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPlaying(), 3'000);
+    }
+
+    void videoRoutesAudioThroughCoreLiveBufferAtNativeRate()
+    {
+        if (!hasFfmpeg()) {
+            QSKIP("ffmpeg not available to synthesize test videos");
+        }
+
+        QTemporaryDir directory;
+        const QString videoPath = directory.filePath(QStringLiteral("hd48k.mp4"));
+        QVERIFY(generateVideoFile(videoPath, 320, 180, 2.0, QStringLiteral("48k Video"), QStringLiteral("Tester"), 48000));
+
+        Settings settings(directory.filePath(QStringLiteral("swiftify.conf")));
+        ErrorCenter errors {nullptr};
+        MemoryCredentialStore credentials;
+        QNetworkAccessManager network;
+        testing::FakeCore core;
+        core.fakeLiveRate = 48'000;
+        SpotifySession session(&core, &credentials, &network, &errors);
+        PlaybackController player(&core, &session, &settings, &errors);
+
+        Song video;
+        video.name = QStringLiteral("48k Video");
+        video.uri = QUrl::fromLocalFile(videoPath).toString();
+        video.durationMs = 2'000;
+        video.isVideo = true;
+
+        player.play(video, {video});
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPlaying(), 10'000);
+        QVERIFY(core.playLiveCalls >= 1);
+        QVERIFY(core.activeLiveBuffer != nullptr);
+        QVERIFY(core.sounding);
+
+        // verify playback advances in real time (neither stalled at 0 nor racing instantly to EOF)
+        QTest::qWait(450);
+        const int posAfter450 = player.livePositionMs();
+        QVERIFY2(posAfter450 >= 150 && posAfter450 < 1800,
+                 qPrintable(QStringLiteral("expected real-time pacing after 450ms, got %1ms").arg(posAfter450)));
+
+        // pausing stops the live buffer immediately; resuming restarts it
+        player.pause();
+        QVERIFY(!player.isPlaying());
+        QVERIFY(core.stopLiveCalls >= 1);
+        QVERIFY(core.activeLiveBuffer == nullptr);
+        QVERIFY(!core.sounding);
+
+        const int prevPlayCalls = core.playLiveCalls;
+        player.resume();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPlaying(), 3'000);
+        QVERIFY(core.playLiveCalls > prevPlayCalls);
+        QVERIFY(core.activeLiveBuffer != nullptr);
+        QVERIFY(core.sounding);
+
+        // switching to an audio song cleanly stops the live buffer first
+        Song audio;
+        audio.name = QStringLiteral("Audio Track");
+        audio.uri = QUrl::fromLocalFile(directory.filePath(QStringLiteral("a.flac"))).toString();
+        player.play(audio, {audio});
+        QTRY_VERIFY_WITH_TIMEOUT(core.pending.size() == 1, 3'000);
+        QVERIFY(core.activeLiveBuffer == nullptr);
         auto call = core.take(QStringLiteral("playFile"));
         QVERIFY(call);
         call->succeed();
