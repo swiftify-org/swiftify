@@ -123,11 +123,12 @@ Item {
 
             required property int index
             required property string words
+            required property string romaji
             required property int startTimeMs
             readonly property bool active: !Player.lyricsSynchronized || Player.activeLyricIndex === index
 
             width: list.width - list.leftMargin - list.rightMargin
-            height: text.implicitHeight
+            height: text.implicitHeight + (romajiText.visible ? romajiText.implicitHeight + 2 : 0)
 
             property real lag: 0
             transform: Translate { y: line.lag }
@@ -151,7 +152,7 @@ Item {
                 id: text
                 width: parent.width
                 transformOrigin: Item.TopLeft
-                text: line.words.length > 0 ? line.words : "♪"
+                text: line.words.length > 0 ? (Settings.lyricsRomajiMode === "full" && line.romaji.length > 0 ? line.romaji : line.words) : "♪"
                 wrapMode: Text.Wrap
                 font.pixelSize: 22
                 font.weight: Font.Bold
@@ -175,6 +176,19 @@ Item {
                     enabled: !root.suspended
                     NumberAnimation { duration: Appearance.duration(280); easing.type: Easing.InOutQuad }
                 }
+            }
+
+            StyledText {
+                id: romajiText
+                anchors.top: text.bottom
+                anchors.topMargin: 2
+                width: parent.width
+                visible: Settings.lyricsRomajiMode === "partial" && line.romaji.length > 0
+                text: line.romaji
+                wrapMode: Text.Wrap
+                font.pixelSize: 13
+                color: root.scheme.onSurfaceVariant
+                opacity: line.active ? 0.85 : 0.34
             }
 
             MouseArea {
