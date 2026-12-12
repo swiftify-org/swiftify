@@ -63,8 +63,10 @@
 #else
 #include <QGuiApplication>
 #endif
+#include <QAudioDevice>
 #include <QEvent>
 #include <QIcon>
+#include <QMediaDevices>
 #include <QPlatformSurfaceEvent>
 #include <QSet>
 #include <QWindow>
@@ -332,6 +334,9 @@ int main(int argc, char *argv[])
     LibraryStore library(&session, &settings, &errors);
     library.attachPlayer(&player);
     AudioShaping sound(&core, &settings, &session);
+    // initialize Qt Multimedia on the main thread before LocalLibrary probes
+    // video files on worker threads
+    (void)QMediaDevices::defaultAudioOutput();
     LocalLibrary localFiles(&settings);
     library.attachLocalFiles(&localFiles);
     // a song whose tags were edited shows as it is now wherever it is queued

@@ -79,6 +79,10 @@ public:
     bool spectrumEnabled = false;
     int liveAnalysisCalls = 0;
     qsizetype liveAnalysisSamples = 0;
+    quint32 fakeLiveRate = 0;
+    int playLiveCalls = 0;
+    int stopLiveCalls = 0;
+    SwiftifyLiveBuffer *activeLiveBuffer = nullptr;
     /// levels that move as music's would, for measuring what moving bars
     /// cost; still by default
     bool musicLevels = false;
@@ -185,6 +189,26 @@ public:
     quint32 playbackPositionMs() const override { return position; }
     quint32 playbackDurationMs() const override { return duration; }
     bool takeEndOfTrack() override { return std::exchange(endOfTrack, false); }
+
+    bool playLiveBuffer(SwiftifyLiveBuffer *buffer) override
+    {
+        if (fakeLiveRate == 0 || !buffer) {
+            return false;
+        }
+        ++playLiveCalls;
+        activeLiveBuffer = buffer;
+        sounding = true;
+        return true;
+    }
+
+    void stopLiveBuffer() override
+    {
+        ++stopLiveCalls;
+        activeLiveBuffer = nullptr;
+        sounding = false;
+    }
+
+    quint32 liveOutputRate() const override { return fakeLiveRate; }
 
     void analyseLive(const float *, qsizetype count, float) override
     {

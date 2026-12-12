@@ -809,6 +809,11 @@ QCoro::Task<> PlaybackController::runStartPlayback(Song song, CancelToken token,
         m_core->setSpectrumEnabled(m_visualizersEnabled && m_presentationActive);
 
         if (song.isLocalFile() && song.isVideo) {
+            if (m_audioOutputNeedsRestart || m_core->audioOutputStalled()) {
+                co_await m_core->restartAudioOutput();
+                throwIfCancelled(token);
+                m_audioOutputNeedsRestart = false;
+            }
             try {
                 m_core->pause();
             } catch (const SpotifyError &) {
@@ -993,10 +998,23 @@ void PlaybackController::resume()
 QCoro::Task<> PlaybackController::runResume(CancelToken token)
 {
     if (m_videoActive && m_video) {
-        m_video->play();
-        setStatus(QStringLiteral("Playing"));
-        setPlaying(true);
-        syncMediaSession();
+        try {
+            if (m_audioOutputNeedsRestart || m_core->audioOutputStalled()) {
+                co_await m_core->restartAudioOutput();
+                throwIfCancelled(token);
+                m_audioOutputNeedsRestart = false;
+            }
+            m_video->play();
+            setStatus(QStringLiteral("Playing"));
+            setPlaying(true);
+            syncMediaSession();
+        } catch (const Cancelled &) {
+            silenceWithdrawnPlayback();
+        } catch (const SpotifyError &error) {
+            if (!isCancelled(token)) {
+                reportError(QStringLiteral("Resuming playback"), error.message());
+            }
+        }
         m_playbackRequest.finish(token);
         co_return;
     }

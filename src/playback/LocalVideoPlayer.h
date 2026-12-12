@@ -21,27 +21,31 @@
 #include <QAudioBufferOutput>
 #include <QAudioOutput>
 #include <QCoroTask>
+#include <QMediaDevices>
 #include <QMediaPlayer>
 #include <QMetaObject>
 #include <QObject>
 #include <QPointer>
 #include <QString>
 
+#include <memory>
 #include <vector>
 
 class QAudioBuffer;
 class QVideoFrame;
 class QVideoSink;
+struct SwiftifyLiveBuffer;
 
 namespace swiftify {
 
 class PlaybackCore;
 
-/// plays local video files via Qt Multimedia: audio always plays through
-/// QAudioOutput (and feeds the core's live spectrum analyser when active),
-/// while video frames render only when a QML VideoOutput is attached (in
-/// immersive mode). detaching the VideoOutput returns cleanly to audio-only
-/// playback without interrupting sound.
+/// plays local video files via Qt Multimedia: decoded audio buffers are routed
+/// through spotify-core's live buffer so video audio uses Swiftify's own audio
+/// output, volume, equalizer and spectrum analyser (falling back to QAudioOutput
+/// when the core does not support live buffers). video frames render only when
+/// a QML VideoOutput is attached (in immersive mode); detaching returns cleanly
+/// to audio-only playback without interrupting sound.
 class LocalVideoPlayer : public QObject {
     Q_OBJECT
 
@@ -65,6 +69,7 @@ public:
     bool takeEndOfTrack();
 
     bool isVideoReady() const { return m_videoReady; }
+    bool isUsingCoreAudio() const { return m_usingCoreAudio; }
     qreal aspectRatio() const { return m_aspectRatio; }
 
     void attachVideoOutput(QObject *videoOutput);
@@ -77,6 +82,10 @@ signals:
     void loadCancelled();
 
 private:
+    void ensureAudioPipeline();
+    bool startAudioRoute();
+    void stopAudioRoute();
+    void refreshFallbackAudioDevice();
     void setVideoReady(bool ready);
     void setAspectRatio(qreal ratio);
     void updateAspectFromMetadata();
@@ -85,9 +94,13 @@ private:
     void detachSinkConnection();
 
     PlaybackCore *m_core;
+    QMediaDevices m_mediaDevices;
     QMediaPlayer m_player;
     QAudioOutput m_audioOutput;
-    QAudioBufferOutput m_audioBufferOutput;
+    std::unique_ptr<QAudioBufferOutput> m_audioBufferOutput;
+    std::unique_ptr<SwiftifyLiveBuffer, void (*)(SwiftifyLiveBuffer *)> m_liveBuffer;
+    quint32 m_liveRate = 0;
+    bool m_usingCoreAudio = false;
     QPointer<QObject> m_attachedOutput;
     QPointer<QVideoSink> m_attachedSink;
     QMetaObject::Connection m_frameConnection;
@@ -99,7 +112,8 @@ private:
     bool m_endOfTrack = false;
     bool m_videoReady = false;
     qreal m_aspectRatio = 16.0 / 9.0;
-    std::vector<float> m_analysisScratch;
+    std::vector<float> m_pcmScratch;
+    std::vector<float> m_resampleScratch;
 };
 
 } // namespace swiftify

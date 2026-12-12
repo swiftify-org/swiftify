@@ -22,7 +22,10 @@
 #include "core/PlaybackCore.h"
 #include "spotify/SpotifyError.h"
 
+#include <swiftify_core.h>
+
 #include <QAudioBuffer>
+#include <QAudioDevice>
 #include <QAudioFormat>
 #include <QCoroSignal>
 #include <QLoggingCategory>
@@ -36,7 +39,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <memory>
 #include <utility>
 
 namespace swiftify {
@@ -46,12 +48,14 @@ namespace {
 Q_LOGGING_CATEGORY(lcVideo, "swiftify.video")
 
 constexpr int kOpenTimeoutMs = 15'000;
+constexpr quint32 kDefaultRate = 48'000;
+constexpr quint32 kChannels = 2;
 
-QAudioFormat analysisFormat()
+QAudioFormat pcmStereoFloatFormat(quint32 sampleRate)
 {
     QAudioFormat format;
-    format.setSampleRate(44'100);
-    format.setChannelCount(2);
+    format.setSampleRate(int(sampleRate));
+    format.setChannelCount(int(kChannels));
     format.setSampleFormat(QAudioFormat::Float);
     return format;
 }
@@ -82,14 +86,12 @@ QVideoSink *extractVideoSink(QObject *videoOutput)
 LocalVideoPlayer::LocalVideoPlayer(PlaybackCore *core, QObject *parent)
     : QObject(parent)
     , m_core(core)
-    , m_audioBufferOutput(analysisFormat(), this)
+    , m_liveBuffer(nullptr, &swiftify_live_buffer_free)
 {
     m_audioOutput.setVolume(m_volume);
-    m_player.setAudioOutput(&m_audioOutput);
-    m_player.setAudioBufferOutput(&m_audioBufferOutput);
+    m_audioOutput.setMuted(false);
 
-    connect(&m_audioBufferOutput, &QAudioBufferOutput::audioBufferReceived,
-            this, &LocalVideoPlayer::handleAudioBuffer);
+    connect(&m_mediaDevices, &QMediaDevices::audioOutputsChanged, this, &LocalVideoPlayer::refreshFallbackAudioDevice);
     connect(&m_player, &QMediaPlayer::durationChanged, this, [this](qint64 duration) {
         m_durationMs = quint32(std::max<qint64>(0, duration));
     });
@@ -101,6 +103,8 @@ LocalVideoPlayer::LocalVideoPlayer(PlaybackCore *core, QObject *parent)
             emit endOfTrackReached();
         }
     });
+
+    ensureAudioPipeline();
 }
 
 LocalVideoPlayer::~LocalVideoPlayer()
@@ -109,9 +113,57 @@ LocalVideoPlayer::~LocalVideoPlayer()
     emit loadCancelled();
     detachSinkConnection();
     m_player.stop();
+    stopAudioRoute();
     m_player.setVideoSink(nullptr);
     m_player.setAudioBufferOutput(nullptr);
     m_player.setAudioOutput(nullptr);
+}
+
+void LocalVideoPlayer::ensureAudioPipeline()
+{
+    const quint32 targetRate = (m_core && m_core->liveOutputRate() > 0) ? m_core->liveOutputRate() : kDefaultRate;
+    if (m_audioBufferOutput && m_liveRate == targetRate) {
+        return;
+    }
+    m_liveRate = targetRate;
+    m_liveBuffer.reset(swiftify_live_buffer_new(m_liveRate, kChannels));
+    m_audioBufferOutput = std::make_unique<QAudioBufferOutput>(pcmStereoFloatFormat(m_liveRate), this);
+    connect(m_audioBufferOutput.get(), &QAudioBufferOutput::audioBufferReceived,
+            this, &LocalVideoPlayer::handleAudioBuffer);
+    m_player.setAudioBufferOutput(m_audioBufferOutput.get());
+}
+
+bool LocalVideoPlayer::startAudioRoute()
+{
+    ensureAudioPipeline();
+    if (m_core && m_liveBuffer && m_core->playLiveBuffer(m_liveBuffer.get())) {
+        m_usingCoreAudio = true;
+        // audio plays through spotify-core's output, equalizer and spectrum
+        m_player.setAudioOutput(nullptr);
+        return true;
+    }
+    m_usingCoreAudio = false;
+    refreshFallbackAudioDevice();
+    m_audioOutput.setMuted(false);
+    m_audioOutput.setVolume(m_volume);
+    m_player.setAudioOutput(&m_audioOutput);
+    return false;
+}
+
+void LocalVideoPlayer::stopAudioRoute()
+{
+    if (m_usingCoreAudio && m_core) {
+        m_core->stopLiveBuffer();
+    }
+    m_usingCoreAudio = false;
+}
+
+void LocalVideoPlayer::refreshFallbackAudioDevice()
+{
+    const QAudioDevice device = QMediaDevices::defaultAudioOutput();
+    if (!device.isNull() && m_audioOutput.device() != device) {
+        m_audioOutput.setDevice(device);
+    }
 }
 
 QCoro::Task<> LocalVideoPlayer::openAndPlay(QString path, quint32 initialPositionMs)
@@ -123,6 +175,8 @@ QCoro::Task<> LocalVideoPlayer::openAndPlay(QString path, quint32 initialPositio
     setVideoReady(false);
 
     m_player.stop();
+    stopAudioRoute();
+    ensureAudioPipeline();
     m_player.setVideoSink(m_attachedSink);
 
     const auto request = std::make_shared<LoadRequest>();
@@ -223,7 +277,7 @@ QCoro::Task<> LocalVideoPlayer::openAndPlay(QString path, quint32 initialPositio
 
     m_durationMs = quint32(std::max<qint64>(0, m_player.duration()));
     updateAspectFromMetadata();
-    m_audioOutput.setVolume(m_volume);
+    startAudioRoute();
     if (initialPositionMs > 0) {
         m_player.setPosition(qint64(initialPositionMs));
     }
@@ -233,12 +287,14 @@ QCoro::Task<> LocalVideoPlayer::openAndPlay(QString path, quint32 initialPositio
 void LocalVideoPlayer::play()
 {
     m_endOfTrack = false;
+    startAudioRoute();
     m_player.play();
 }
 
 void LocalVideoPlayer::pause()
 {
     m_player.pause();
+    stopAudioRoute();
 }
 
 void LocalVideoPlayer::stop()
@@ -248,6 +304,7 @@ void LocalVideoPlayer::stop()
     m_endOfTrack = false;
     m_durationMs = 0;
     m_player.stop();
+    stopAudioRoute();
     m_player.setSource({});
     setVideoReady(false);
 }
@@ -255,6 +312,13 @@ void LocalVideoPlayer::stop()
 void LocalVideoPlayer::seek(quint32 positionMs)
 {
     m_endOfTrack = false;
+    if (m_usingCoreAudio && m_core && m_liveBuffer) {
+        // drop pre-seek buffered samples so audio jumps immediately with video
+        m_core->stopLiveBuffer();
+        if (m_player.playbackState() == QMediaPlayer::PlayingState) {
+            m_core->playLiveBuffer(m_liveBuffer.get());
+        }
+    }
     m_player.setPosition(qint64(positionMs));
 }
 
@@ -383,9 +447,15 @@ void LocalVideoPlayer::handleVideoFrame(const QVideoFrame &frame)
 
 void LocalVideoPlayer::handleAudioBuffer(const QAudioBuffer &buffer)
 {
-    if (!m_spectrumEnabled || !m_core || !buffer.isValid()) {
+    if (!buffer.isValid()) {
         return;
     }
+    const bool routeToCore = m_usingCoreAudio && m_liveBuffer != nullptr;
+    const bool routeToAnalyser = !routeToCore && m_spectrumEnabled && m_core != nullptr;
+    if (!routeToCore && !routeToAnalyser) {
+        return;
+    }
+
     const QAudioFormat format = buffer.format();
     const int channels = format.channelCount();
     const qsizetype frames = buffer.frameCount();
@@ -393,61 +463,84 @@ void LocalVideoPlayer::handleAudioBuffer(const QAudioBuffer &buffer)
         return;
     }
 
-    if (format.sampleFormat() == QAudioFormat::Float && channels == 2) {
-        m_core->analyseLive(buffer.constData<float>(), frames * 2, 1.0f);
-        return;
+    const float *stereoData = nullptr;
+    qsizetype stereoFrames = frames;
+
+    if (format.sampleFormat() == QAudioFormat::Float && channels == int(kChannels)) {
+        stereoData = buffer.constData<float>();
+    } else {
+        m_pcmScratch.resize(size_t(frames) * kChannels);
+        const auto pushFrame = [&](qsizetype index, float left, float right) {
+            m_pcmScratch[size_t(index) * 2] = left;
+            m_pcmScratch[size_t(index) * 2 + 1] = right;
+        };
+        switch (format.sampleFormat()) {
+        case QAudioFormat::Float: {
+            const float *src = buffer.constData<float>();
+            for (qsizetype i = 0; i < frames; ++i) {
+                const float left = src[i * channels];
+                const float right = channels > 1 ? src[i * channels + 1] : left;
+                pushFrame(i, left, right);
+            }
+            break;
+        }
+        case QAudioFormat::Int16: {
+            const auto *src = buffer.constData<qint16>();
+            constexpr float scale = 1.0f / 32768.0f;
+            for (qsizetype i = 0; i < frames; ++i) {
+                const float left = float(src[i * channels]) * scale;
+                const float right = channels > 1 ? float(src[i * channels + 1]) * scale : left;
+                pushFrame(i, left, right);
+            }
+            break;
+        }
+        case QAudioFormat::Int32: {
+            const auto *src = buffer.constData<qint32>();
+            constexpr float scale = 1.0f / 2147483648.0f;
+            for (qsizetype i = 0; i < frames; ++i) {
+                const float left = float(src[i * channels]) * scale;
+                const float right = channels > 1 ? float(src[i * channels + 1]) * scale : left;
+                pushFrame(i, left, right);
+            }
+            break;
+        }
+        case QAudioFormat::UInt8: {
+            const auto *src = buffer.constData<quint8>();
+            for (qsizetype i = 0; i < frames; ++i) {
+                const float left = (float(src[i * channels]) - 128.0f) / 128.0f;
+                const float right = channels > 1 ? (float(src[i * channels + 1]) - 128.0f) / 128.0f : left;
+                pushFrame(i, left, right);
+            }
+            break;
+        }
+        default:
+            return;
+        }
+        stereoData = m_pcmScratch.data();
     }
 
-    m_analysisScratch.resize(size_t(frames) * 2);
-    const auto pushFrame = [&](qsizetype index, float left, float right) {
-        m_analysisScratch[size_t(index) * 2] = left;
-        m_analysisScratch[size_t(index) * 2 + 1] = right;
-    };
-
-    switch (format.sampleFormat()) {
-    case QAudioFormat::Float: {
-        const float *src = buffer.constData<float>();
-        for (qsizetype i = 0; i < frames; ++i) {
-            const float left = src[i * channels];
-            const float right = channels > 1 ? src[i * channels + 1] : left;
-            pushFrame(i, left, right);
+    if (routeToCore) {
+        // resample if the backend ever ignored the requested output rate
+        const int srcRate = format.sampleRate();
+        if (srcRate > 0 && m_liveRate > 0 && quint32(srcRate) != m_liveRate && stereoFrames > 1) {
+            const double ratio = double(m_liveRate) / double(srcRate);
+            const qsizetype outFrames = std::max<qsizetype>(1, qsizetype(std::llround(double(stereoFrames) * ratio)));
+            m_resampleScratch.resize(size_t(outFrames) * kChannels);
+            for (qsizetype i = 0; i < outFrames; ++i) {
+                const double pos = double(i) / ratio;
+                const qsizetype idx0 = std::min(qsizetype(pos), stereoFrames - 1);
+                const qsizetype idx1 = std::min(idx0 + 1, stereoFrames - 1);
+                const float frac = float(pos - double(idx0));
+                m_resampleScratch[size_t(i) * 2] = stereoData[idx0 * 2] * (1.0f - frac) + stereoData[idx1 * 2] * frac;
+                m_resampleScratch[size_t(i) * 2 + 1] = stereoData[idx0 * 2 + 1] * (1.0f - frac) + stereoData[idx1 * 2 + 1] * frac;
+            }
+            swiftify_live_buffer_push(m_liveBuffer.get(), m_resampleScratch.data(), m_resampleScratch.size());
+        } else {
+            swiftify_live_buffer_push(m_liveBuffer.get(), stereoData, size_t(stereoFrames) * kChannels);
         }
-        break;
+    } else if (routeToAnalyser) {
+        m_core->analyseLive(stereoData, stereoFrames * qsizetype(kChannels), 1.0f);
     }
-    case QAudioFormat::Int16: {
-        const auto *src = buffer.constData<qint16>();
-        constexpr float scale = 1.0f / 32768.0f;
-        for (qsizetype i = 0; i < frames; ++i) {
-            const float left = float(src[i * channels]) * scale;
-            const float right = channels > 1 ? float(src[i * channels + 1]) * scale : left;
-            pushFrame(i, left, right);
-        }
-        break;
-    }
-    case QAudioFormat::Int32: {
-        const auto *src = buffer.constData<qint32>();
-        constexpr float scale = 1.0f / 2147483648.0f;
-        for (qsizetype i = 0; i < frames; ++i) {
-            const float left = float(src[i * channels]) * scale;
-            const float right = channels > 1 ? float(src[i * channels + 1]) * scale : left;
-            pushFrame(i, left, right);
-        }
-        break;
-    }
-    case QAudioFormat::UInt8: {
-        const auto *src = buffer.constData<quint8>();
-        for (qsizetype i = 0; i < frames; ++i) {
-            const float left = (float(src[i * channels]) - 128.0f) / 128.0f;
-            const float right = channels > 1 ? (float(src[i * channels + 1]) - 128.0f) / 128.0f : left;
-            pushFrame(i, left, right);
-        }
-        break;
-    }
-    default:
-        return;
-    }
-
-    m_core->analyseLive(m_analysisScratch.data(), qsizetype(m_analysisScratch.size()), 1.0f);
 }
 
 } // namespace swiftify
