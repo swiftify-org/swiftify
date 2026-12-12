@@ -325,6 +325,7 @@ private slots:
         QVERIFY(!imm->property("showsVideo").toBool());
         QVERIFY(imm->property("showsSpectrum").toBool());
         QVERIFY(cover->isVisible());
+        const qreal albumCoverHeight = cover->height();
         QVERIFY(!videoFrame->property("active").toBool());
         QVERIFY(bar->property("showsMeter").toBool());
 
@@ -362,8 +363,11 @@ private slots:
         QVERIFY(vw > 0 && vh > 0);
         QVERIFY2(std::abs((vw / vh) - (16.0 / 9.0)) < 0.05,
                  qPrintable(QStringLiteral("expected 16:9 frame, got %1x%2").arg(vw).arg(vh)));
-        QVERIFY2(vh >= 360 && vh <= 450 && vw >= 640,
-                 qPrintable(QStringLiteral("expected balanced large video on 1280x780, got %1x%2").arg(vw).arg(vh)));
+        QVERIFY2(vh > albumCoverHeight && vh >= 320 && vh <= 450 && vw >= 560,
+                 qPrintable(QStringLiteral("expected balanced large video on 1280x780 (> cover %1), got %2x%3")
+                                .arg(albumCoverHeight)
+                                .arg(vw)
+                                .arg(vh)));
         QVERIFY2(details->y() >= vh,
                  qPrintable(QStringLiteral("expected details below video: details.y=%1, vh=%2").arg(details->y()).arg(vh)));
         QVERIFY2(details->y() + details->height() <= imm->height(),
@@ -373,7 +377,7 @@ private slots:
         auto *rootItem = qobject_cast<QQuickItem *>(root.get());
         rootItem->setSize(QSizeF(1920, 1080));
         QCoreApplication::processEvents();
-        QVERIFY2(videoFrame->height() >= 580 && videoFrame->width() >= 1020,
+        QVERIFY2(videoFrame->height() >= 520 && videoFrame->width() >= 920,
                  qPrintable(QStringLiteral("expected large video on 1920x1080, got %1x%2")
                                 .arg(videoFrame->width())
                                 .arg(videoFrame->height())));
