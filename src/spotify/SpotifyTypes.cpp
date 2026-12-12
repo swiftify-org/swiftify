@@ -117,6 +117,7 @@ QJsonObject Song::toJson() const
     if (!albumUri.isEmpty()) object.insert(QStringLiteral("albumURI"), albumUri);
     if (!artistArray.isEmpty()) object.insert(QStringLiteral("artistItems"), artistArray);
     if (!isPlayable) object.insert(QStringLiteral("isPlayable"), false);
+    if (isVideo) object.insert(QStringLiteral("isVideo"), true);
     return object;
 }
 
@@ -133,6 +134,7 @@ Song Song::fromJson(const QJsonObject &object)
     song.albumId = object.value(QStringLiteral("albumID")).toString();
     song.albumUri = object.value(QStringLiteral("albumURI")).toString();
     song.isPlayable = object.value(QStringLiteral("isPlayable")).toBool(true);
+    song.isVideo = object.value(QStringLiteral("isVideo")).toBool(false);
     for (const QJsonValue &value : object.value(QStringLiteral("artistItems")).toArray()) {
         const Artist artist = Artist::fromJson(value.toObject());
         if (artist.isValid()) {

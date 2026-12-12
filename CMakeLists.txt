@@ -62,7 +62,7 @@ option(SWIFTIFY_DESKTOP_INTEGRATION "Build the Linux desktop integration" ${SWIF
 option(SWIFTIFY_SOLOIST "Play Spotify songs through Spotify Soloist when it is installed" ON)
 
 find_package(Qt6 6.10 REQUIRED COMPONENTS
-    Core Gui Network Concurrent Qml Quick QuickControls2 ShaderTools)
+    Core Gui Network Concurrent Qml Quick QuickControls2 ShaderTools Multimedia MultimediaQuick)
 if(BUILD_TESTING)
     find_package(Qt6 6.10 REQUIRED COMPONENTS Test QuickTest)
 endif()
@@ -352,6 +352,7 @@ if(APPLE)
 endif()
 target_link_libraries(swiftify_app PUBLIC
     Qt6::Core Qt6::Gui Qt6::Network Qt6::Concurrent Qt6::Qml Qt6::Quick Qt6::QuickControls2
+    Qt6::Multimedia
     QCoro6::Core QCoro6::Network
     qt6keychain
     material_color_utilities

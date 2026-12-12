@@ -101,6 +101,7 @@ public:
     quint32 playbackDurationMs() const override;
     bool takeEndOfTrack() override;
 
+    void analyseLive(const float *samples, qsizetype count, float outputGain) override;
     void setSpectrumEnabled(bool enabled) override;
     int spectrumLevels(float *out, int capacity) const override;
 

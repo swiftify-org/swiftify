@@ -20,6 +20,7 @@
 
 #include "app/Paths.h"
 #include "app/Settings.h"
+#include "library/LocalVideoProbe.h"
 
 #include <swiftify_core.h>
 
@@ -50,7 +51,7 @@ namespace {
 LocalLibrary *s_instance = nullptr;
 
 const QString kSourcesKey = QStringLiteral("localMusicSources");
-constexpr int kCacheVersion = 1;
+constexpr int kCacheVersion = 2;
 constexpr int kPlaylistsVersion = 1;
 const QString kLocalPrefix = QStringLiteral("local:");
 
@@ -61,20 +62,43 @@ const QSet<QString> kMusicExtensions {
     QStringLiteral("wav"), QStringLiteral("aif"), QStringLiteral("aiff"),
 };
 
+/// dedicated video containers handled by Qt Multimedia (mp4 is probed for a video track)
+const QSet<QString> kVideoExtensions {
+    QStringLiteral("m4v"), QStringLiteral("mkv"), QStringLiteral("webm"), QStringLiteral("mov"),
+    QStringLiteral("avi"), QStringLiteral("ogv"), QStringLiteral("wmv"),  QStringLiteral("flv"),
+    QStringLiteral("ts"),
+};
+
 QJsonObject readTags(const QString &path, const QString &artworkDirectory)
 {
-    char *error = nullptr;
-    char *json = swiftify_read_local_tags(path.toUtf8().constData(), artworkDirectory.toUtf8().constData(), &error);
-    if (!json) {
-        if (error) {
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    const bool isDedicatedVideo = kVideoExtensions.contains(suffix);
+    const bool isMp4 = suffix == QLatin1StringView("mp4");
+
+    QJsonObject baseTags;
+    if (!isDedicatedVideo || suffix == QLatin1StringView("m4v")) {
+        char *error = nullptr;
+        char *json = swiftify_read_local_tags(path.toUtf8().constData(), artworkDirectory.toUtf8().constData(), &error);
+        if (json) {
+            const QByteArray bytes(json);
+            swiftify_string_free(json);
+            baseTags = QJsonDocument::fromJson(bytes).object();
+        } else if (error) {
             qCDebug(lcLocal).noquote() << "skipping" << path << ':' << QString::fromUtf8(error);
             swiftify_string_free(error);
         }
-        return {};
     }
-    const QByteArray bytes(json);
-    swiftify_string_free(json);
-    return QJsonDocument::fromJson(bytes).object();
+
+    if (isDedicatedVideo || (isMp4 && (localvideo::mp4HasVideoTrack(path) || baseTags.isEmpty()))) {
+        QJsonObject probed = localvideo::probeVideoTags(path, artworkDirectory, baseTags);
+        if (isMp4 && !probed.isEmpty() && !probed.contains(QStringLiteral("isVideo"))
+            && localvideo::mp4HasVideoTrack(path)) {
+            probed.insert(QStringLiteral("isVideo"), true);
+        }
+        return probed;
+    }
+
+    return baseTags;
 }
 
 QString text(const QJsonObject &tags, const char *key)
@@ -151,7 +175,13 @@ LocalLibrary *LocalLibrary::create(QQmlEngine *, QJSEngine *)
 
 bool LocalLibrary::isMusicFile(const QString &path)
 {
-    return kMusicExtensions.contains(QFileInfo(path).suffix().toLower());
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return kMusicExtensions.contains(suffix) || kVideoExtensions.contains(suffix);
+}
+
+bool LocalLibrary::isVideoExtension(const QString &path)
+{
+    return kVideoExtensions.contains(QFileInfo(path).suffix().toLower());
 }
 
 int LocalLibrary::addSources(const QList<QUrl> &urls)
@@ -254,7 +284,7 @@ void LocalLibrary::rescan()
                 const auto old = before.constFind(song.uri);
                 if (old != before.cend() && old->name == song.name && old->artists == song.artists
                     && old->albumName == song.albumName && old->artworkUrl == song.artworkUrl
-                    && old->durationMs == song.durationMs) {
+                    && old->durationMs == song.durationMs && old->isVideo == song.isVideo) {
                     song.instanceId = old->instanceId;
                 }
                 if (isKeptCopy(song.localPath())) {
@@ -464,6 +494,7 @@ Song LocalLibrary::songFor(const QString &path, const QJsonObject &tags)
         song.albumName = info.dir().dirName();
     }
     song.durationMs = tags.value(QStringLiteral("durationMs")).toInt();
+    song.isVideo = tags.value(QStringLiteral("isVideo")).toBool(false);
     const QString artwork = text(tags, "artworkPath");
     if (!artwork.isEmpty()) {
         song.artworkUrl = QUrl::fromLocalFile(artwork);

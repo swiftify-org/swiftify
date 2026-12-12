@@ -26,6 +26,7 @@
 #include <QCoroSignal>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QPointer>
 #include <QSet>
 #include <QStringList>
 
@@ -76,6 +77,8 @@ public:
     float volumeValue = 0.75f;
     float preamp = 0.0f;
     bool spectrumEnabled = false;
+    int liveAnalysisCalls = 0;
+    qsizetype liveAnalysisSamples = 0;
     /// levels that move as music's would, for measuring what moving bars
     /// cost; still by default
     bool musicLevels = false;
@@ -117,25 +120,37 @@ public:
 
     QCoro::Task<> playTrack(QString uri) override
     {
+        const QPointer<FakeCore> self(this);
         co_await await(QStringLiteral("playTrack"), uri);
         // librespot starts the track once loaded, whoever still wants it
-        sounding = true;
+        if (self) {
+            self->sounding = true;
+        }
     }
     void preloadTrack(const QString &, bool) override {}
     QCoro::Task<> crossfadeTrack(QString uri, quint32) override
     {
+        const QPointer<FakeCore> self(this);
         co_await await(QStringLiteral("crossfadeTrack"), uri);
-        sounding = true;
+        if (self) {
+            self->sounding = true;
+        }
     }
     QCoro::Task<> playFile(QString path) override
     {
+        const QPointer<FakeCore> self(this);
         co_await await(QStringLiteral("playFile"), path);
-        sounding = true;
+        if (self) {
+            self->sounding = true;
+        }
     }
     QCoro::Task<> restartAudioOutput() override
     {
+        const QPointer<FakeCore> self(this);
         co_await await(QStringLiteral("restartAudioOutput"), {});
-        stalled = false;
+        if (self) {
+            self->stalled = false;
+        }
     }
     QCoro::Task<QString> lyricsJson(QString uri) override { co_return co_await await(QStringLiteral("lyrics"), uri); }
     QCoro::Task<QString> playlistJson(QString uri) override { co_return co_await await(QStringLiteral("playlist"), uri); }
@@ -170,6 +185,12 @@ public:
     quint32 playbackPositionMs() const override { return position; }
     quint32 playbackDurationMs() const override { return duration; }
     bool takeEndOfTrack() override { return std::exchange(endOfTrack, false); }
+
+    void analyseLive(const float *, qsizetype count, float) override
+    {
+        ++liveAnalysisCalls;
+        liveAnalysisSamples += count;
+    }
 
     void setSpectrumEnabled(bool enabled) override { spectrumEnabled = enabled; }
     /// something else started what plays, and takes the skips

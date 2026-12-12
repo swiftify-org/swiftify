@@ -21,6 +21,7 @@
 #include "app/ErrorCenter.h"
 #include "app/Settings.h"
 #include "core/PlaybackCore.h"
+#include "playback/LocalVideoPlayer.h"
 #include "spotify/SpotifySession.h"
 #include "playback/PlaybackState.h"
 
@@ -211,6 +212,9 @@ void PlaybackController::adoptRemoteSong(const Song &song)
 {
     // a resume of ours still running would play over it
     cancelPlaybackRequest();
+    if (m_videoActive) {
+        stopVideoPlayer();
+    }
     if (m_currentSong && !m_currentSong->isSameInstance(song)) {
         m_history.append(*m_currentSong);
     }
@@ -514,7 +518,8 @@ void PlaybackController::refreshSongDetails(const QList<Song> &fresh)
         const Song *found = song.isLocalFile() ? byUri.value(song.uri) : nullptr;
         if (!found
             || (found->name == song.name && found->artists == song.artists && found->albumName == song.albumName
-                && found->artworkUrl == song.artworkUrl && found->durationMs == song.durationMs)) {
+                && found->artworkUrl == song.artworkUrl && found->durationMs == song.durationMs
+                && found->isVideo == song.isVideo)) {
             return false;
         }
         const quint64 instance = song.instanceId;
@@ -803,74 +808,89 @@ QCoro::Task<> PlaybackController::runStartPlayback(Song song, CancelToken token,
         // the first spectrum frame lines up with what reaches the speakers.
         m_core->setSpectrumEnabled(m_visualizersEnabled && m_presentationActive);
 
-        if (m_audioOutputNeedsRestart || m_core->audioOutputStalled()) {
-            // whatever took the audio device left our output inert. a new song
-            // would load onto it and play silently.
-            co_await m_core->restartAudioOutput();
-            throwIfCancelled(token);
-            m_audioOutputNeedsRestart = false;
-        }
-
-        if (song.isLocalFile()) {
-            // the core gives up on a request that something newer replaced:
-            // another song, or the session reconnecting. this song is still
-            // the one wanted, unless the request was withdrawn
-            bool retry = false;
+        if (song.isLocalFile() && song.isVideo) {
             try {
-                co_await m_core->playFile(song.localPath());
-            } catch (const SpotifyError &error) {
-                if (error.kind() != SpotifyError::Kind::Superseded) {
-                    throw;
-                }
-                retry = true;
-            }
-            if (retry) {
-                throwIfCancelled(token);
-                co_await m_core->playFile(song.localPath());
-            }
-        } else {
-            co_await m_session->ensureFreshPlaybackConnection();
-            // another song may have been chosen while the connection was
-            // checked. starting this one now would play it under that one,
-            // or in its place
-            throwIfCancelled(token);
-            bool retry = false;
-            bool fallbackFromCrossfade = false;
-            try {
-                if (crossfadeDurationMs > 0) {
-                    try {
-                        co_await m_core->crossfadeTrack(song.uri, crossfadeDurationMs);
-                    } catch (const SpotifyError &error) {
-                        if (error.kind() == SpotifyError::Kind::Superseded) {
-                            throw;
-                        }
-                        qCDebug(lcPlayer) << "Crossfade could not start; loading normally:" << error.message();
-                        throwIfCancelled(token);
-                        fallbackFromCrossfade = true;
-                    }
-                } else {
-                    co_await m_core->playTrack(song.uri);
-                }
+                m_core->pause();
             } catch (const SpotifyError &) {
-                retry = true;
             }
-            if (fallbackFromCrossfade && !retry) {
+            m_videoActive = true;
+            LocalVideoPlayer *video = ensureVideoPlayer();
+            video->setVolume(float(m_volume));
+            video->setSpectrumEnabled(m_visualizersEnabled && m_presentationActive);
+            co_await video->openAndPlay(song.localPath(), initialPositionMs);
+        } else {
+            if (m_videoActive) {
+                stopVideoPlayer();
+            }
+            if (m_audioOutputNeedsRestart || m_core->audioOutputStalled()) {
+                // whatever took the audio device left our output inert. a new song
+                // would load onto it and play silently.
+                co_await m_core->restartAudioOutput();
+                throwIfCancelled(token);
+                m_audioOutputNeedsRestart = false;
+            }
+
+            if (song.isLocalFile()) {
+                // the core gives up on a request that something newer replaced:
+                // another song, or the session reconnecting. this song is still
+                // the one wanted, unless the request was withdrawn
+                bool retry = false;
                 try {
-                    co_await m_core->playTrack(song.uri);
+                    co_await m_core->playFile(song.localPath());
+                } catch (const SpotifyError &error) {
+                    if (error.kind() != SpotifyError::Kind::Superseded) {
+                        throw;
+                    }
+                    retry = true;
+                }
+                if (retry) {
+                    throwIfCancelled(token);
+                    co_await m_core->playFile(song.localPath());
+                }
+            } else {
+                co_await m_session->ensureFreshPlaybackConnection();
+                // another song may have been chosen while the connection was
+                // checked. starting this one now would play it under that one,
+                // or in its place
+                throwIfCancelled(token);
+                bool retry = false;
+                bool fallbackFromCrossfade = false;
+                try {
+                    if (crossfadeDurationMs > 0) {
+                        try {
+                            co_await m_core->crossfadeTrack(song.uri, crossfadeDurationMs);
+                        } catch (const SpotifyError &error) {
+                            if (error.kind() == SpotifyError::Kind::Superseded) {
+                                throw;
+                            }
+                            qCDebug(lcPlayer) << "Crossfade could not start; loading normally:" << error.message();
+                            throwIfCancelled(token);
+                            fallbackFromCrossfade = true;
+                        }
+                    } else {
+                        co_await m_core->playTrack(song.uri);
+                    }
                 } catch (const SpotifyError &) {
                     retry = true;
                 }
-            }
-            if (retry) {
-                throwIfCancelled(token);
-                co_await m_session->ensureFreshPlaybackConnection(true);
-                throwIfCancelled(token);
-                co_await m_core->playTrack(song.uri);
+                if (fallbackFromCrossfade && !retry) {
+                    try {
+                        co_await m_core->playTrack(song.uri);
+                    } catch (const SpotifyError &) {
+                        retry = true;
+                    }
+                }
+                if (retry) {
+                    throwIfCancelled(token);
+                    co_await m_session->ensureFreshPlaybackConnection(true);
+                    throwIfCancelled(token);
+                    co_await m_core->playTrack(song.uri);
+                }
             }
         }
         throwIfCancelled(token);
         if (!isCurrent(song)) throw Cancelled();
-        if (initialPositionMs > 0) m_core->seek(initialPositionMs);
+        if (initialPositionMs > 0 && !m_videoActive) m_core->seek(initialPositionMs);
     } catch (const Cancelled &) {
         // a logout replaced the core or the session under this request.
         cancelled = true;
@@ -889,9 +909,14 @@ QCoro::Task<> PlaybackController::runStartPlayback(Song song, CancelToken token,
     } else if (!failure.isNull()) {
         // a load that timed out here is still running in the core, and would
         // start the song whenever it finally arrived.
-        try {
-            m_core->pause();
-        } catch (const SpotifyError &) {
+        if (m_videoActive && m_video) {
+            m_video->pause();
+            m_video->setSpectrumEnabled(false);
+        } else {
+            try {
+                m_core->pause();
+            } catch (const SpotifyError &) {
+            }
         }
         m_core->setSpectrumEnabled(false);
         setStatus(m_session->isConnected() ? QStringLiteral("Connected") : QStringLiteral("Disconnected"));
@@ -903,6 +928,9 @@ QCoro::Task<> PlaybackController::runStartPlayback(Song song, CancelToken token,
         setStatus(QStringLiteral("Playing"));
         m_playbackNeedsLoad = false;
         m_resumePositionMs = 0;
+        if (m_videoActive && m_video && m_video->durationMs() > 0) {
+            setDuration(m_video->durationMs());
+        }
         setLoading(false);
         setPlaying(true);
         if (fromSearch) {
@@ -936,6 +964,10 @@ void PlaybackController::pause()
     }
     setPlaying(false);
     syncMediaSession();
+    if (m_videoActive && m_video) {
+        m_video->pause();
+        return;
+    }
     try {
         m_core->pause();
     } catch (const SpotifyError &error) {
@@ -960,6 +992,14 @@ void PlaybackController::resume()
 
 QCoro::Task<> PlaybackController::runResume(CancelToken token)
 {
+    if (m_videoActive && m_video) {
+        m_video->play();
+        setStatus(QStringLiteral("Playing"));
+        setPlaying(true);
+        syncMediaSession();
+        m_playbackRequest.finish(token);
+        co_return;
+    }
     if (m_audioOutputNeedsRestart || m_core->audioOutputStalled()) {
         m_audioOutputNeedsRestart = true;
         co_await restartAudioOutput(token);
@@ -989,9 +1029,69 @@ void PlaybackController::silenceWithdrawnPlayback()
     if (m_playing || m_playbackRequest.isRunning()) {
         return;
     }
+    if (m_videoActive && m_video) {
+        m_video->pause();
+    }
     try {
         m_core->pause();
     } catch (const SpotifyError &) {
+    }
+}
+
+LocalVideoPlayer *PlaybackController::ensureVideoPlayer()
+{
+    if (!m_video) {
+        m_video = new LocalVideoPlayer(m_core, this);
+        m_video->setVolume(float(m_volume));
+        connect(m_video, &LocalVideoPlayer::videoReadyChanged, this, &PlaybackController::videoReadyChanged);
+        connect(m_video, &LocalVideoPlayer::aspectRatioChanged, this, &PlaybackController::videoAspectRatioChanged);
+        connect(m_video, &LocalVideoPlayer::endOfTrackReached, this, [this] {
+            if (m_videoActive && m_playing && m_video && m_video->takeEndOfTrack()) {
+                syncPositionAndDuration();
+                handleEndOfTrack();
+            }
+        });
+        if (m_pendingVideoOutput) {
+            m_video->attachVideoOutput(m_pendingVideoOutput);
+        }
+    }
+    return m_video;
+}
+
+void PlaybackController::stopVideoPlayer()
+{
+    m_videoActive = false;
+    if (m_video) {
+        m_video->setSpectrumEnabled(false);
+        m_video->stop();
+    }
+}
+
+bool PlaybackController::isVideoReady() const
+{
+    return m_videoActive && m_video && m_video->isVideoReady();
+}
+
+qreal PlaybackController::videoAspectRatio() const
+{
+    return m_video ? m_video->aspectRatio() : (16.0 / 9.0);
+}
+
+void PlaybackController::attachVideoOutput(QObject *videoOutput)
+{
+    m_pendingVideoOutput = videoOutput;
+    if (m_video) {
+        m_video->attachVideoOutput(videoOutput);
+    }
+}
+
+void PlaybackController::detachVideoOutput(QObject *videoOutput)
+{
+    if (m_pendingVideoOutput == videoOutput) {
+        m_pendingVideoOutput = nullptr;
+    }
+    if (m_video) {
+        m_video->detachVideoOutput(videoOutput);
     }
 }
 
@@ -1008,9 +1108,13 @@ void PlaybackController::invalidateAudioOutput()
     setStatus(QStringLiteral("Paused"));
     // the core is still convinced it is playing, and its own clock would keep
     // running. stop it, so a later resume starts from a known state.
-    try {
-        m_core->pause();
-    } catch (const SpotifyError &) {
+    if (m_videoActive && m_video) {
+        m_video->pause();
+    } else {
+        try {
+            m_core->pause();
+        } catch (const SpotifyError &) {
+        }
     }
     syncMediaSession();
 }
@@ -1211,6 +1315,19 @@ void PlaybackController::seek(int requestedMs)
         syncMediaSession();
         return;
     }
+    if (m_videoActive && m_video) {
+        m_video->seek(positionMs);
+        m_video->takeEndOfTrack();
+        setLivePosition(positionMs);
+        if (m_playing) {
+            m_video->play();
+        } else if (!m_playbackRequest.isRunning()) {
+            m_video->pause();
+        }
+        syncMediaSession();
+        schedulePlaybackSave();
+        return;
+    }
     try {
         m_core->seek(positionMs);
         // whatever the core had queued about the old position is moot now,
@@ -1255,6 +1372,9 @@ void PlaybackController::setVolume(double requested)
     } catch (const SpotifyError &error) {
         reportError(QStringLiteral("Changing volume"), error.message());
         return;
+    }
+    if (m_video) {
+        m_video->setVolume(float(volume));
     }
     m_volume = volume;
     m_settings->setValue(kVolumeKey, volume);
@@ -1328,6 +1448,9 @@ void PlaybackController::updatePlaybackWorkers()
     }
 
     const bool analyse = m_visualizersEnabled && m_playing && m_presentationActive;
+    if (m_video) {
+        m_video->setSpectrumEnabled(m_videoActive && analyse);
+    }
     m_core->setSpectrumEnabled(analyse);
     const bool pulseVisible = isLoadingPulseVisible();
     if (m_analysisActive != analyse || m_loadingPulseWasVisible != pulseVisible) {
@@ -1353,6 +1476,12 @@ void PlaybackController::pollPlayback()
         return;
     }
     syncPositionAndDuration();
+    if (m_videoActive && m_video) {
+        if (m_video->takeEndOfTrack()) {
+            handleEndOfTrack();
+        }
+        return;
+    }
     if (m_playing && !m_crossfadeStarted && m_settings->crossfadeEnabled() && m_currentSong
         && !m_currentSong->isLocalFile() && m_durationMs > 0) {
         const bool repeatOne = m_repeatMode == RepeatMode::One;
@@ -1381,8 +1510,8 @@ void PlaybackController::pollPlayback()
 
 void PlaybackController::syncPositionAndDuration()
 {
-    const quint32 position = m_core->playbackPositionMs();
-    const quint32 duration = m_core->playbackDurationMs();
+    const quint32 position = (m_videoActive && m_video) ? m_video->positionMs() : m_core->playbackPositionMs();
+    const quint32 duration = (m_videoActive && m_video) ? m_video->durationMs() : m_core->playbackDurationMs();
     if (position != m_livePositionMs) {
         setLivePosition(position);
     }
@@ -1427,9 +1556,13 @@ void PlaybackController::handleEndOfTrack()
     // the queue is over, and the core is told so too: the offline output never
     // paused itself, and would play whatever it was handed next. neither
     // output can resume from the end, so play starts the song over.
-    try {
-        m_core->pause();
-    } catch (const SpotifyError &) {
+    if (m_videoActive && m_video) {
+        m_video->pause();
+    } else {
+        try {
+            m_core->pause();
+        } catch (const SpotifyError &) {
+        }
     }
     m_playbackNeedsLoad = true;
     setPlaying(false);
@@ -1628,6 +1761,7 @@ void PlaybackController::reset()
     m_remote = false;
     m_playbackRequest.cancel();
     m_lyricsRequest.cancel();
+    stopVideoPlayer();
     m_queue.clear();
     m_history.clear();
     m_shuffledQueue.clear();

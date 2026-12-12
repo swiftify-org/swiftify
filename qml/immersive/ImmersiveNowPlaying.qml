@@ -17,6 +17,7 @@
  */
 
 pragma ComponentBehavior: Bound
+import QtMultimedia
 import QtQuick
 import QtQuick.Effects
 import Swiftify
@@ -36,14 +37,28 @@ Item {
     property real controlsOpacity: 1
     readonly property real controlsShift: compactHorizontal ? 0 : Math.round((transport.implicitHeight + volume.implicitHeight + details.spacing * 2) / 2)
 
-    readonly property bool showsRing: Settings.visualizersEnabled && Settings.immersiveVisualizer && Settings.circularVisualizer
+    readonly property bool showsVideo: Player.hasSong && Player.currentSong.isVideo
+    readonly property bool showsRing: !showsVideo && Settings.visualizersEnabled && Settings.immersiveVisualizer && Settings.circularVisualizer
     /// round inside the ring, or round on its own with visualizers off
-    readonly property bool roundCover: showsRing || ((!Settings.visualizersEnabled || !Settings.immersiveVisualizer) && Settings.roundArtwork)
+    readonly property bool roundCover: !showsVideo && (showsRing || ((!Settings.visualizersEnabled || !Settings.immersiveVisualizer) && Settings.roundArtwork))
     readonly property bool compactHorizontal: layout.contentHeight < 460
     property real artworkSize: compactHorizontal ? Math.min(240, Math.max(0, layout.contentHeight - 16), width * 0.36)
                                                  : layout.artworkSize
+    readonly property real videoAspect: Player.videoAspectRatio > 0 ? Player.videoAspectRatio : (16 / 9)
+    readonly property real maxVideoWidth: compactHorizontal ? Math.max(0, width * 0.44) : width
+    readonly property real maxVideoHeight: compactHorizontal ? Math.min(240, Math.max(0, layout.contentHeight - 16))
+                                                             : layout.artworkSize
+    readonly property real videoWidth: {
+        if (maxVideoWidth <= 0 || maxVideoHeight <= 0) {
+            return 0
+        }
+        return maxVideoWidth / maxVideoHeight >= videoAspect ? maxVideoHeight * videoAspect : maxVideoWidth
+    }
+    readonly property real videoHeight: videoAspect > 0 ? videoWidth / videoAspect : 0
+    readonly property real stageWidth: showsVideo ? videoWidth : artworkSize
+    readonly property real stageHeight: showsVideo ? videoHeight : artworkSize
     readonly property real innerSize: showsRing ? artworkSize * ring.innerRadiusRatio : artworkSize
-    readonly property real artworkRadius: Math.max(18, innerSize * 0.055)
+    readonly property real artworkRadius: Math.max(18, (showsVideo ? Math.min(videoWidth, videoHeight) : innerSize) * 0.055)
     /// the song the title and artist show, which over a crossfade changes
     /// once the old one has faded out
     property song shownSong
@@ -105,23 +120,23 @@ Item {
         ElementMove {}
     }
 
-    implicitWidth: compactHorizontal ? artworkSize + 24 + Math.max(220, details.implicitWidth)
-                                     : Math.max(artworkSize, metadataWidth, transport.implicitWidth)
+    implicitWidth: compactHorizontal ? stageWidth + 24 + Math.max(220, details.implicitWidth)
+                                     : Math.max(stageWidth, metadataWidth, transport.implicitWidth)
     implicitHeight: content.implicitHeight
 
     Item {
         id: content
         width: root.width
-        implicitHeight: root.compactHorizontal ? Math.max(root.artworkSize, details.implicitHeight)
-                                                : root.artworkSize + root.layout.contentSpacing + details.implicitHeight
+        implicitHeight: root.compactHorizontal ? Math.max(root.stageHeight, details.implicitHeight)
+                                                : root.stageHeight + root.layout.contentSpacing + details.implicitHeight
 
         Item {
             id: artwork
             objectName: "immersiveArtwork"
             x: root.compactHorizontal ? 0 : (content.width - width) / 2
             y: root.compactHorizontal ? (content.height - height) / 2 : 0
-            width: root.artworkSize
-            height: root.artworkSize
+            width: root.stageWidth
+            height: root.stageHeight
             // a new song's cover pops in with a spring, or sweeps in over a crossfade
             transform: Scale {
                 id: pop
@@ -150,8 +165,8 @@ Item {
 
             ArtworkGlow {
                 anchors.centerIn: parent
-                width: root.innerSize
-                height: root.innerSize
+                width: root.showsVideo ? root.videoWidth : root.innerSize
+                height: root.showsVideo ? root.videoHeight : root.innerSize
                 intensity: 0.42
                 glowRadius: 44
                 cornerRadius: root.artworkRadius
@@ -162,6 +177,7 @@ Item {
 
             SpectrumView {
                 id: ring
+                objectName: "immersiveRing"
                 anchors.fill: parent
                 Reveal.shown: root.showsRing
                 kind: SpectrumView.Ring
@@ -178,9 +194,11 @@ Item {
 
             ArtworkImage {
                 id: cover
+                objectName: "immersiveCover"
                 anchors.centerIn: parent
                 width: root.innerSize
                 height: root.innerSize
+                visible: !root.showsVideo
                 radius: root.artworkRadius
                 circular: root.roundCover
                 // its edge squiggles with the music, in the cover's colour
@@ -189,6 +207,74 @@ Item {
                 source: Player.currentSong.artworkUrl
                 crossfade: true
                 revealDuration: Player.crossfadeMs
+            }
+
+            Loader {
+                id: videoFrame
+                objectName: "immersiveVideoFrame"
+                anchors.centerIn: parent
+                width: root.videoWidth
+                height: root.videoHeight
+                active: root.showsVideo
+                visible: root.showsVideo
+                sourceComponent: Item {
+                    id: videoHost
+
+                    // thumbnail holds the frame's place until the first video frame arrives
+                    ArtworkImage {
+                        anchors.fill: parent
+                        radius: root.artworkRadius
+                        circular: false
+                        borderWidth: 1.5
+                        borderColor: Qt.rgba(1, 1, 1, 0.14)
+                        source: Player.currentSong.artworkUrl
+                        crossfade: true
+                    }
+
+                    Item {
+                        id: videoSurface
+                        objectName: "immersiveVideoSurface"
+                        anchors.fill: parent
+                        opacity: Player.videoReady ? 1 : 0
+                        layer.enabled: opacity > 0
+                        layer.smooth: true
+                        layer.textureSize: Qt.size(
+                            Math.max(1, Math.ceil(width * (Settings.zoom > 0 ? Settings.zoom : 1) * (Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1))),
+                            Math.max(1, Math.ceil(height * (Settings.zoom > 0 ? Settings.zoom : 1) * (Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1))))
+                        layer.effect: ShaderEffect {
+                            property variant source
+                            property size itemSize: Qt.size(videoSurface.width, videoSurface.height)
+                            property real radius: root.artworkRadius
+                            property real borderWidth: 1.5
+                            property color borderColor: Qt.rgba(1, 1, 1, 0.14)
+                            property size uvScale: Qt.size(1, 1)
+                            property point uvOffset: Qt.point(0, 0)
+                            property real waviness: 0
+                            property real wavelength: 22
+                            property real phase: 0
+                            property real ringWaves: 0
+                            property real ringAmplitude: 0
+                            property real ringThickness: 0
+                            property real ringPhase: 0
+                            property color ringColor: "transparent"
+                            property real reveal: 1
+                            fragmentShader: "qrc:/shaders/rounded_image.frag.qsb"
+                        }
+
+                        Behavior on opacity {
+                            NumberAnimation { duration: Appearance.duration(180); easing.type: Easing.OutCubic }
+                        }
+
+                        VideoOutput {
+                            id: videoOutput
+                            objectName: "immersiveVideoOutput"
+                            anchors.fill: parent
+                            fillMode: VideoOutput.PreserveAspectCrop
+                            Component.onCompleted: Player.attachVideoOutput(videoOutput)
+                            Component.onDestruction: Player.detachVideoOutput(videoOutput)
+                        }
+                    }
+                }
             }
 
             Toast {
@@ -206,8 +292,8 @@ Item {
         Column {
             id: details
             objectName: "immersiveDetails"
-            x: root.compactHorizontal ? root.artworkSize + 24 : 0
-            y: root.compactHorizontal ? (content.height - height) / 2 : root.artworkSize + root.layout.contentSpacing
+            x: root.compactHorizontal ? root.stageWidth + 24 : 0
+            y: root.compactHorizontal ? (content.height - height) / 2 : root.stageHeight + root.layout.contentSpacing
             width: root.compactHorizontal ? Math.max(0, content.width - x) : content.width
             spacing: root.compactHorizontal ? 8 : root.layout.contentSpacing
 
@@ -297,7 +383,7 @@ Item {
             Item {
                 id: progress
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: Math.min(details.width, root.compactHorizontal ? details.width : Math.max(320, root.artworkSize + 80))
+                width: Math.min(details.width, root.compactHorizontal ? details.width : Math.max(320, Math.min(root.stageWidth, 460) + 80))
                 height: 18
 
 

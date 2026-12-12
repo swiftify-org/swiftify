@@ -158,8 +158,9 @@ FocusScope {
         }
     }
 
+    readonly property bool showsVideo: Player.hasSong && Player.currentSong.isVideo
     readonly property bool usesPanelLayout: panel.length > 0
-    readonly property bool showsSpectrum: Settings.visualizersEnabled && Settings.immersiveVisualizer && !Settings.circularVisualizer
+    readonly property bool showsSpectrum: !showsVideo && Settings.visualizersEnabled && Settings.immersiveVisualizer && !Settings.circularVisualizer
     readonly property bool effectiveUsesPanelLayout: distractionFree && controlsHidden ? panelRetainedInDistractionFree : usesPanelLayout
 
     readonly property real metadataWidth: Math.max(300, Math.min(400, width * 0.32))
@@ -169,7 +170,8 @@ FocusScope {
     readonly property bool sideBySide: effectiveUsesPanelLayout && rowSpace >= 900
     readonly property bool panelOnly: effectiveUsesPanelLayout && !sideBySide
     readonly property real panelWidth: sideBySide ? Math.min(540, (rowSpace - gap) / 2) : rowSpace
-    readonly property real nowPlayingWidth: sideBySide ? Math.min(500, rowSpace - gap - panelWidth) : Math.min(620, rowSpace)
+    readonly property real nowPlayingWidth: sideBySide ? Math.min(500, rowSpace - gap - panelWidth)
+                                                       : Math.min(showsVideo ? 760 : 620, rowSpace)
     readonly property real rowWidth: sideBySide ? nowPlayingWidth + gap + panelWidth : nowPlayingWidth
     readonly property real panelHeight: Math.min(520, immersiveLayout.contentHeight)
     // where the panel stands when shown, worked out from the panel layout
@@ -337,7 +339,7 @@ FocusScope {
         windowHeight: root.height - (topBar.height - immersiveLayout.topBarHeight)
         showsSpectrum: root.showsSpectrum
         showsPanel: root.sideBySide
-        circular: Settings.visualizersEnabled && Settings.immersiveVisualizer && Settings.circularVisualizer
+        circular: !root.showsVideo && Settings.visualizersEnabled && Settings.immersiveVisualizer && Settings.circularVisualizer
     }
 
     LiquidBackdrop {
@@ -608,6 +610,7 @@ FocusScope {
     // --- spectrum ------------------------------------------------------------------
 
     SpectrumView {
+        objectName: "immersiveSpectrum"
         // fades in and out with the setting, and dims beside a panel
         visible: opacity > 0
         x: 42
