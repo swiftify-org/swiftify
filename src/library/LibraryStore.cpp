@@ -332,16 +332,37 @@ void LibraryStore::setSongs(const QList<Song> &songs)
     refreshDisplayedSongs();
 }
 
+static QString normalizeSearchText(const QString &text)
+{
+    QString result;
+    result.reserve(text.size());
+    for (const QChar ch : text) {
+        if (!ch.isPunct()) {
+            result.append(ch.toLower());
+        }
+    }
+    return result;
+}
+
 static QList<Song> filterSongsByQuery(const QList<Song> &songs, const QString &rawQuery)
 {
     const QString query = rawQuery.trimmed();
     if (query.isEmpty()) {
         return songs;
     }
+    const QString normalizedQuery = normalizeSearchText(query);
+    const bool useNormalized = !normalizedQuery.isEmpty();
     QList<Song> shown;
     for (const Song &song : songs) {
-        if (song.name.contains(query, Qt::CaseInsensitive) || song.artists.contains(query, Qt::CaseInsensitive)
-            || song.albumName.contains(query, Qt::CaseInsensitive)) {
+        if (useNormalized) {
+            if (normalizeSearchText(song.name).contains(normalizedQuery)
+                || normalizeSearchText(song.artists).contains(normalizedQuery)
+                || normalizeSearchText(song.albumName).contains(normalizedQuery)) {
+                shown.append(song);
+            }
+        } else if (song.name.contains(query, Qt::CaseInsensitive)
+                   || song.artists.contains(query, Qt::CaseInsensitive)
+                   || song.albumName.contains(query, Qt::CaseInsensitive)) {
             shown.append(song);
         }
     }
