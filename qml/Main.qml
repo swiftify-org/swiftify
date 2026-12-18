@@ -779,7 +779,7 @@ ApplicationWindow {
         target: Player
         property: "visualizerPresentationActive"
         value: window.visible && (UiState.immersiveOpen
-               ? (!Player.currentSong.isVideo && Settings.immersiveVisualizer) || Settings.livingBackdrop
+               ? (!(Player.localVideoSupported && Player.currentSong.isVideo) && Settings.immersiveVisualizer) || Settings.livingBackdrop
                : Settings.playerBarVisualizer || Settings.trackListVisualizer)
     }
 

@@ -63,10 +63,12 @@
 #else
 #include <QGuiApplication>
 #endif
+#ifdef SWIFTIFY_HAS_LOCAL_VIDEO
 #include <QAudioDevice>
+#include <QMediaDevices>
+#endif
 #include <QEvent>
 #include <QIcon>
-#include <QMediaDevices>
 #include <QPlatformSurfaceEvent>
 #include <QSet>
 #include <QWindow>
@@ -334,9 +336,11 @@ int main(int argc, char *argv[])
     LibraryStore library(&session, &settings, &errors);
     library.attachPlayer(&player);
     AudioShaping sound(&core, &settings, &session);
+#ifdef SWIFTIFY_HAS_LOCAL_VIDEO
     // initialize Qt Multimedia on the main thread before LocalLibrary probes
     // video files on worker threads
     (void)QMediaDevices::defaultAudioOutput();
+#endif
     LocalLibrary localFiles(&settings);
     library.attachLocalFiles(&localFiles);
     // a song whose tags were edited shows as it is now wherever it is queued

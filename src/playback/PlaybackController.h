@@ -41,7 +41,9 @@ class QJSEngine;
 namespace swiftify {
 
 class ErrorCenter;
+#ifdef SWIFTIFY_HAS_LOCAL_VIDEO
 class LocalVideoPlayer;
+#endif
 class PlaybackCore;
 class Settings;
 class SpotifySession;
@@ -99,6 +101,8 @@ class PlaybackController : public QObject {
     Q_PROPERTY(bool loadingPulseVisible READ isLoadingPulseVisible NOTIFY analysisActiveChanged FINAL)
     /// a window showing visualizers is on screen and not covered
     Q_PROPERTY(bool visualizerPresentationActive READ isVisualizerPresentationActive WRITE setVisualizerPresentationActive NOTIFY analysisActiveChanged FINAL)
+    /// true when Swiftify was built with local video playback (SWIFTIFY_LOCAL_VIDEO)
+    Q_PROPERTY(bool localVideoSupported READ isLocalVideoSupported CONSTANT FINAL)
     /// true once a video frame has rendered onto the attached immersive video output
     Q_PROPERTY(bool videoReady READ isVideoReady NOTIFY videoReadyChanged FINAL)
     /// natural width / height ratio of the currently playing local video
@@ -167,6 +171,7 @@ public:
     bool isLoadingPulseVisible() const { return m_visualizersEnabled && m_presentationActive; }
     bool isVisualizerPresentationActive() const { return m_presentationActive; }
     void setVisualizerPresentationActive(bool active);
+    bool isLocalVideoSupported() const;
     bool isVideoReady() const;
     qreal videoAspectRatio() const;
     Q_INVOKABLE void attachVideoOutput(QObject *videoOutput);
@@ -262,8 +267,10 @@ private:
     QCoro::Task<> runLoadLyrics(Song song, CancelToken token);
     void cancelPlaybackRequest();
     void silenceWithdrawnPlayback();
+#ifdef SWIFTIFY_HAS_LOCAL_VIDEO
     LocalVideoPlayer *ensureVideoPlayer();
     void stopVideoPlayer();
+#endif
     void handleEndOfTrack();
     void pollPlayback();
     void syncPositionAndDuration();
@@ -384,9 +391,11 @@ private:
     bool m_analysisActive = false;
     bool m_loadingPulseWasVisible = true;
 
+#ifdef SWIFTIFY_HAS_LOCAL_VIDEO
     LocalVideoPlayer *m_video = nullptr;
     QPointer<QObject> m_pendingVideoOutput;
     bool m_videoActive = false;
+#endif
 };
 
 } // namespace swiftify

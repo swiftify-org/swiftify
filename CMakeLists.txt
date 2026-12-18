@@ -60,9 +60,12 @@ option(SWIFTIFY_DESKTOP_INTEGRATION "Build the Linux desktop integration" ${SWIF
 # spotify soloist plays spotify's songs for accounts spotify no longer gives
 # librespot the keys for.
 option(SWIFTIFY_SOLOIST "Play Spotify songs through Spotify Soloist when it is installed" ON)
+# local video files (mp4, mkv, webm, ...) play via Qt Multimedia; off by default
+# so lean builds do not pull in Qt Multimedia and FFmpeg.
+option(SWIFTIFY_LOCAL_VIDEO "Play local video files via Qt Multimedia" OFF)
 
 find_package(Qt6 6.10 REQUIRED COMPONENTS
-    Core Gui Network Concurrent Qml Quick QuickControls2 ShaderTools Multimedia MultimediaQuick)
+    Core Gui Network Concurrent Qml Quick QuickControls2 ShaderTools)
 if(BUILD_TESTING)
     find_package(Qt6 6.10 REQUIRED COMPONENTS Test QuickTest)
 endif()
@@ -77,6 +80,9 @@ if(SWIFTIFY_DESKTOP_INTEGRATION)
 endif()
 if(SWIFTIFY_SOLOIST)
     find_package(Qt6 6.10 REQUIRED COMPONENTS WebSockets)
+endif()
+if(SWIFTIFY_LOCAL_VIDEO)
+    find_package(Qt6 6.10 REQUIRED COMPONENTS Multimedia MultimediaQuick)
 endif()
 find_package(Qt6Keychain REQUIRED)
 if(WIN32)
@@ -253,8 +259,16 @@ else()
     endif()
 endif()
 
+if(NOT SWIFTIFY_LOCAL_VIDEO)
+    list(FILTER SWIFTIFY_SOURCES EXCLUDE REGEX "^src/playback/LocalVideoPlayer\\.(cpp|h)$")
+    list(FILTER SWIFTIFY_SOURCES EXCLUDE REGEX "^src/library/LocalVideoProbe\\.(cpp|h)$")
+endif()
+
 file(GLOB_RECURSE SWIFTIFY_QML CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
     qml/*.qml)
+if(NOT SWIFTIFY_LOCAL_VIDEO)
+    list(FILTER SWIFTIFY_QML EXCLUDE REGEX "^qml/immersive/ImmersiveVideoFrame\\.qml$")
+endif()
 file(GLOB SWIFTIFY_SINGLETONS CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
     qml/design/*.qml)
 set_source_files_properties(${SWIFTIFY_SINGLETONS} PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
@@ -334,12 +348,17 @@ target_compile_definitions(swiftify_app PUBLIC
 target_compile_definitions(swiftify_app PRIVATE
     SWIFTIFY_BUILD_FONT_DIRECTORY="${SWIFTIFY_FONT_DIRECTORY}")
 # main.cpp picks the core, and is built outside swiftify_app
-target_compile_definitions(swiftify_app PUBLIC $<$<BOOL:${SWIFTIFY_SOLOIST}>:SWIFTIFY_HAS_SOLOIST>)
+target_compile_definitions(swiftify_app PUBLIC
+    $<$<BOOL:${SWIFTIFY_SOLOIST}>:SWIFTIFY_HAS_SOLOIST>
+    $<$<BOOL:${SWIFTIFY_LOCAL_VIDEO}>:SWIFTIFY_HAS_LOCAL_VIDEO>)
 if(TARGET Qt6::DBus)
     target_link_libraries(swiftify_app PUBLIC Qt6::DBus)
 endif()
 if(SWIFTIFY_SOLOIST)
     target_link_libraries(swiftify_app PUBLIC Qt6::WebSockets)
+endif()
+if(SWIFTIFY_LOCAL_VIDEO)
+    target_link_libraries(swiftify_app PUBLIC Qt6::Multimedia)
 endif()
 if(SWIFTIFY_DESKTOP_INTEGRATION)
     target_link_libraries(swiftify_app PUBLIC PkgConfig::PULSE)
@@ -352,7 +371,6 @@ if(APPLE)
 endif()
 target_link_libraries(swiftify_app PUBLIC
     Qt6::Core Qt6::Gui Qt6::Network Qt6::Concurrent Qt6::Qml Qt6::Quick Qt6::QuickControls2
-    Qt6::Multimedia
     QCoro6::Core QCoro6::Network
     qt6keychain
     material_color_utilities

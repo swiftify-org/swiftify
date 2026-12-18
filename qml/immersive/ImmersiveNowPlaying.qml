@@ -17,7 +17,6 @@
  */
 
 pragma ComponentBehavior: Bound
-import QtMultimedia
 import QtQuick
 import QtQuick.Effects
 import Swiftify
@@ -37,7 +36,7 @@ Item {
     property real controlsOpacity: 1
     readonly property real controlsShift: compactHorizontal ? 0 : Math.round((transport.implicitHeight + volume.implicitHeight + details.spacing * 2) / 2)
 
-    readonly property bool showsVideo: Player.hasSong && Player.currentSong.isVideo
+    readonly property bool showsVideo: Player.localVideoSupported && Player.hasSong && Player.currentSong.isVideo
     readonly property bool showsRing: !showsVideo && Settings.visualizersEnabled && Settings.immersiveVisualizer && Settings.circularVisualizer
     /// round inside the ring, or round on its own with visualizers off
     readonly property bool roundCover: !showsVideo && (showsRing || ((!Settings.visualizersEnabled || !Settings.immersiveVisualizer) && Settings.roundArtwork))
@@ -222,63 +221,12 @@ Item {
                 height: root.videoHeight
                 active: root.showsVideo
                 visible: root.showsVideo
-                sourceComponent: Item {
-                    id: videoHost
-
-                    // thumbnail holds the frame's place until the first video frame arrives
-                    ArtworkImage {
-                        anchors.fill: parent
-                        radius: root.artworkRadius
-                        circular: false
-                        borderWidth: 1.5
-                        borderColor: Qt.rgba(1, 1, 1, 0.14)
-                        source: Player.currentSong.artworkUrl
-                        crossfade: true
-                    }
-
-                    Item {
-                        id: videoSurface
-                        objectName: "immersiveVideoSurface"
-                        anchors.fill: parent
-                        opacity: Player.videoReady ? 1 : 0
-                        layer.enabled: opacity > 0
-                        layer.smooth: true
-                        layer.textureSize: Qt.size(
-                            Math.max(1, Math.ceil(width * (Settings.zoom > 0 ? Settings.zoom : 1) * (Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1))),
-                            Math.max(1, Math.ceil(height * (Settings.zoom > 0 ? Settings.zoom : 1) * (Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1))))
-                        layer.effect: ShaderEffect {
-                            property variant source
-                            property size itemSize: Qt.size(videoSurface.width, videoSurface.height)
-                            property real radius: root.artworkRadius
-                            property real borderWidth: 1.5
-                            property color borderColor: Qt.rgba(1, 1, 1, 0.14)
-                            property size uvScale: Qt.size(1, 1)
-                            property point uvOffset: Qt.point(0, 0)
-                            property real waviness: 0
-                            property real wavelength: 22
-                            property real phase: 0
-                            property real ringWaves: 0
-                            property real ringAmplitude: 0
-                            property real ringThickness: 0
-                            property real ringPhase: 0
-                            property color ringColor: "transparent"
-                            property real reveal: 1
-                            fragmentShader: "qrc:/shaders/rounded_image.frag.qsb"
-                        }
-
-                        Behavior on opacity {
-                            NumberAnimation { duration: Appearance.duration(180); easing.type: Easing.OutCubic }
-                        }
-
-                        VideoOutput {
-                            id: videoOutput
-                            objectName: "immersiveVideoOutput"
-                            anchors.fill: parent
-                            fillMode: VideoOutput.PreserveAspectCrop
-                            Component.onCompleted: Player.attachVideoOutput(videoOutput)
-                            Component.onDestruction: Player.detachVideoOutput(videoOutput)
-                        }
-                    }
+                source: root.showsVideo ? Qt.resolvedUrl("ImmersiveVideoFrame.qml") : ""
+                Binding {
+                    target: videoFrame.item
+                    property: "artworkRadius"
+                    value: root.artworkRadius
+                    when: videoFrame.item !== null
                 }
             }
 

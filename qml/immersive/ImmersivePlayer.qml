@@ -158,7 +158,7 @@ FocusScope {
         }
     }
 
-    readonly property bool showsVideo: Player.hasSong && Player.currentSong.isVideo
+    readonly property bool showsVideo: Player.localVideoSupported && Player.hasSong && Player.currentSong.isVideo
     readonly property bool usesPanelLayout: panel.length > 0
     readonly property bool showsSpectrum: !showsVideo && Settings.visualizersEnabled && Settings.immersiveVisualizer && !Settings.circularVisualizer
     readonly property bool effectiveUsesPanelLayout: distractionFree && controlsHidden ? panelRetainedInDistractionFree : usesPanelLayout

@@ -20,7 +20,9 @@
 
 #include "app/Paths.h"
 #include "app/Settings.h"
+#ifdef SWIFTIFY_HAS_LOCAL_VIDEO
 #include "library/LocalVideoProbe.h"
+#endif
 
 #include <swiftify_core.h>
 
@@ -62,15 +64,18 @@ const QSet<QString> kMusicExtensions {
     QStringLiteral("wav"), QStringLiteral("aif"), QStringLiteral("aiff"),
 };
 
+#ifdef SWIFTIFY_HAS_LOCAL_VIDEO
 /// dedicated video containers handled by Qt Multimedia (mp4 is probed for a video track)
 const QSet<QString> kVideoExtensions {
     QStringLiteral("m4v"), QStringLiteral("mkv"), QStringLiteral("webm"), QStringLiteral("mov"),
     QStringLiteral("avi"), QStringLiteral("ogv"), QStringLiteral("wmv"),  QStringLiteral("flv"),
     QStringLiteral("ts"),
 };
+#endif
 
 QJsonObject readTags(const QString &path, const QString &artworkDirectory)
 {
+#ifdef SWIFTIFY_HAS_LOCAL_VIDEO
     const QString suffix = QFileInfo(path).suffix().toLower();
     const bool isDedicatedVideo = kVideoExtensions.contains(suffix);
     const bool isMp4 = suffix == QLatin1StringView("mp4");
@@ -99,6 +104,20 @@ QJsonObject readTags(const QString &path, const QString &artworkDirectory)
     }
 
     return baseTags;
+#else
+    char *error = nullptr;
+    char *json = swiftify_read_local_tags(path.toUtf8().constData(), artworkDirectory.toUtf8().constData(), &error);
+    if (!json) {
+        if (error) {
+            qCDebug(lcLocal).noquote() << "skipping" << path << ':' << QString::fromUtf8(error);
+            swiftify_string_free(error);
+        }
+        return {};
+    }
+    const QByteArray bytes(json);
+    swiftify_string_free(json);
+    return QJsonDocument::fromJson(bytes).object();
+#endif
 }
 
 QString text(const QJsonObject &tags, const char *key)
@@ -176,12 +195,21 @@ LocalLibrary *LocalLibrary::create(QQmlEngine *, QJSEngine *)
 bool LocalLibrary::isMusicFile(const QString &path)
 {
     const QString suffix = QFileInfo(path).suffix().toLower();
+#ifdef SWIFTIFY_HAS_LOCAL_VIDEO
     return kMusicExtensions.contains(suffix) || kVideoExtensions.contains(suffix);
+#else
+    return kMusicExtensions.contains(suffix);
+#endif
 }
 
 bool LocalLibrary::isVideoExtension(const QString &path)
 {
+#ifdef SWIFTIFY_HAS_LOCAL_VIDEO
     return kVideoExtensions.contains(QFileInfo(path).suffix().toLower());
+#else
+    Q_UNUSED(path)
+    return false;
+#endif
 }
 
 int LocalLibrary::addSources(const QList<QUrl> &urls)
@@ -494,7 +522,11 @@ Song LocalLibrary::songFor(const QString &path, const QJsonObject &tags)
         song.albumName = info.dir().dirName();
     }
     song.durationMs = tags.value(QStringLiteral("durationMs")).toInt();
+#ifdef SWIFTIFY_HAS_LOCAL_VIDEO
     song.isVideo = tags.value(QStringLiteral("isVideo")).toBool(false);
+#else
+    song.isVideo = false;
+#endif
     const QString artwork = text(tags, "artworkPath");
     if (!artwork.isEmpty()) {
         song.artworkUrl = QUrl::fromLocalFile(artwork);
