@@ -1050,6 +1050,40 @@ bool SoloistCore::sessionIsValid() const
     return m_fallback->sessionIsValid();
 }
 
+bool SoloistCore::playLiveBuffer(SwiftifyLiveBuffer *buffer)
+{
+    ++m_requests;
+    stopSoloist();
+    m_expectedUri.clear();
+    m_expectedStarted = false;
+    m_endOfTrack = false;
+    m_endAtMs = 0;
+    m_remote = false;
+    gate(false);
+    m_localActive = true;
+    try {
+        m_fallback->setVolume(m_volume);
+    } catch (const SpotifyError &) {
+    }
+    return m_fallback->playLiveBuffer(buffer);
+}
+
+void SoloistCore::stopLiveBuffer()
+{
+    m_fallback->stopLiveBuffer();
+    m_localActive = false;
+}
+
+quint32 SoloistCore::liveOutputRate() const
+{
+    return m_fallback->liveOutputRate();
+}
+
+void SoloistCore::analyseLive(const float *samples, qsizetype count, float outputGain)
+{
+    m_fallback->analyseLive(samples, count, outputGain);
+}
+
 void SoloistCore::setSpectrumEnabled(bool enabled)
 {
     m_fallback->setSpectrumEnabled(enabled);

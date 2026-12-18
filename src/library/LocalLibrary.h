@@ -72,8 +72,10 @@ public:
     static LocalLibrary *instance();
     static LocalLibrary *create(QQmlEngine *, QJSEngine *);
 
-    /// a file the player can play, going by its extension
+    /// a file the player can play (audio or video), going by its extension
     static bool isMusicFile(const QString &path);
+    /// a dedicated video container extension (mp4 is checked by stream content)
+    static bool isVideoExtension(const QString &path);
 
     QStringList sources() const { return m_sources; }
     SongListModel *songs() const { return m_songs; }

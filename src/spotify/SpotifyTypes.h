@@ -94,6 +94,8 @@ struct Song {
     /// a music file of the person's own (LocalLibrary), not a spotify track:
     /// nothing spotify knows can be done with it
     Q_PROPERTY(bool isLocalFile READ isLocalFile FINAL)
+    /// a local file that carries a video track
+    Q_PROPERTY(bool isVideo MEMBER isVideo FINAL)
     Q_PROPERTY(QString shareUrl READ shareUrl FINAL)
 
 public:
@@ -114,6 +116,8 @@ public:
     /// false when spotify will not give this account the track. the queue
     /// passes over it
     bool isPlayable = true;
+    /// true for local video files (shown in immersive mode, audio-only elsewhere)
+    bool isVideo = false;
 
     bool isValid() const { return !uri.isEmpty(); }
     /// its uri is the file's own url, file:///...

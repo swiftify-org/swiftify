@@ -57,7 +57,13 @@ Item {
         id: fileDialog
         title: root.playlistId.length > 0 ? qsTr("Add Tracks") : qsTr("Add Music Files")
         fileMode: FileDialog.OpenFiles
-        nameFilters: ["Music (*.mp3 *.flac *.ogg *.oga *.m4a *.mp4 *.aac *.wav *.aif *.aiff)"]
+        nameFilters: Player.localVideoSupported
+            ? [
+                "Music & Videos (*.mp3 *.flac *.ogg *.oga *.m4a *.mp4 *.m4v *.aac *.wav *.aif *.aiff *.mkv *.webm *.mov *.avi *.ogv *.wmv *.flv *.ts)",
+                "Music (*.mp3 *.flac *.ogg *.oga *.m4a *.mp4 *.aac *.wav *.aif *.aiff)",
+                "Videos (*.mp4 *.m4v *.mkv *.webm *.mov *.avi *.ogv *.wmv *.flv *.ts)"
+            ]
+            : ["Music (*.mp3 *.flac *.ogg *.oga *.m4a *.mp4 *.aac *.wav *.aif *.aiff)"]
         onAccepted: root.add(selectedFiles)
     }
 }

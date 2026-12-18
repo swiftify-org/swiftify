@@ -158,18 +158,24 @@ FocusScope {
         }
     }
 
+    readonly property bool showsVideo: Player.localVideoSupported && Player.hasSong && Player.currentSong.isVideo
     readonly property bool usesPanelLayout: panel.length > 0
-    readonly property bool showsSpectrum: Settings.visualizersEnabled && Settings.immersiveVisualizer && !Settings.circularVisualizer
+    readonly property bool showsSpectrum: !showsVideo && Settings.visualizersEnabled && Settings.immersiveVisualizer && !Settings.circularVisualizer
     readonly property bool effectiveUsesPanelLayout: distractionFree && controlsHidden ? panelRetainedInDistractionFree : usesPanelLayout
 
     readonly property real metadataWidth: Math.max(300, Math.min(400, width * 0.32))
-    readonly property real horizontalPadding: Math.max(28, Math.min(64, width * 0.05))
-    readonly property real rowSpace: Math.min(1250, width - 2 * horizontalPadding)
+    readonly property real horizontalPadding: Math.max(24, Math.min(56, width * 0.04))
+    readonly property real rowSpace: showsVideo ? (width - 2 * horizontalPadding)
+                                                : Math.min(1250, width - 2 * horizontalPadding)
     readonly property real gap: Math.max(32, Math.min(72, width * 0.055))
     readonly property bool sideBySide: effectiveUsesPanelLayout && rowSpace >= 900
     readonly property bool panelOnly: effectiveUsesPanelLayout && !sideBySide
-    readonly property real panelWidth: sideBySide ? Math.min(540, (rowSpace - gap) / 2) : rowSpace
-    readonly property real nowPlayingWidth: sideBySide ? Math.min(500, rowSpace - gap - panelWidth) : Math.min(620, rowSpace)
+    readonly property real panelWidth: sideBySide
+        ? (showsVideo ? Math.min(440, (rowSpace - gap) * 0.36) : Math.min(540, (rowSpace - gap) / 2))
+        : rowSpace
+    readonly property real nowPlayingWidth: sideBySide
+        ? (showsVideo ? Math.max(360, rowSpace - gap - panelWidth) : Math.min(500, rowSpace - gap - panelWidth))
+        : (showsVideo ? Math.min(1180, rowSpace * 0.9) : Math.min(620, rowSpace))
     readonly property real rowWidth: sideBySide ? nowPlayingWidth + gap + panelWidth : nowPlayingWidth
     readonly property real panelHeight: Math.min(520, immersiveLayout.contentHeight)
     // where the panel stands when shown, worked out from the panel layout
@@ -337,7 +343,7 @@ FocusScope {
         windowHeight: root.height - (topBar.height - immersiveLayout.topBarHeight)
         showsSpectrum: root.showsSpectrum
         showsPanel: root.sideBySide
-        circular: Settings.visualizersEnabled && Settings.immersiveVisualizer && Settings.circularVisualizer
+        circular: !root.showsVideo && Settings.visualizersEnabled && Settings.immersiveVisualizer && Settings.circularVisualizer
     }
 
     LiquidBackdrop {
@@ -518,7 +524,7 @@ FocusScope {
             objectName: "immersiveNowPlaying"
             Reveal.shown: Player.hasSong && !root.panelOnly
             layout: immersiveLayout
-            metadataWidth: Math.min(root.metadataWidth, root.nowPlayingWidth)
+            metadataWidth: Math.min(root.showsVideo ? 560 : root.metadataWidth, root.nowPlayingWidth)
             animateLayout: root.layoutMoving
             scheme: root.scheme
             controlsOpacity: root.controlsOpacity
@@ -608,6 +614,7 @@ FocusScope {
     // --- spectrum ------------------------------------------------------------------
 
     SpectrumView {
+        objectName: "immersiveSpectrum"
         // fades in and out with the setting, and dims beside a panel
         visible: opacity > 0
         x: 42
