@@ -1077,6 +1077,28 @@ private slots:
         QVERIFY(rig.player.activeQueue().isEmpty());
     }
 
+    void destroyingPlayerMidLoadDoesNotResumeIntoDeadObject()
+    {
+        const Song song = makeSong(QStringLiteral("ephemeral"));
+        {
+            Rig rig;
+            rig.player.play(song, {song});
+            const auto call = rig.core.take(QStringLiteral("playFile"));
+            QVERIFY(call);
+            call->succeed();
+            rig.player.pause();
+        }
+        Rig fresh;
+        Rig::settle();
+        QVERIFY(!fresh.core.sounding);
+        QVERIFY(fresh.core.log.isEmpty());
+        QVERIFY(!fresh.player.isPlaying());
+        fresh.player.play(song, {song});
+        fresh.finishLoading();
+        QVERIFY(fresh.player.isPlaying());
+        QVERIFY(fresh.player.userQueueSongs().isEmpty());
+    }
+
 #if defined(SWIFTIFY_HAS_DBUS) && defined(Q_OS_LINUX)
     void mprisReflectsPlaybackStateAndControls()
     {
