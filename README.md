@@ -50,6 +50,8 @@ id recommend turning the visualizers and background off if the app runs in the b
 
 ## install
 
+only the copr repository below is officially maintained. aur and gentoo packages are community-maintained and unverified.
+
 > [!IMPORTANT]
 > swiftify needs **spotify premium** and **your own spotify client id**, see [before you start](#before-you-start)
 
@@ -58,7 +60,7 @@ id recommend turning the visualizers and background off if the app runs in the b
 > providing one, like gnome-keyring, kwallet or keepassxc
 
 <details>
-<summary><b>arch linux</b></summary>
+<summary><b>arch linux</b> (unofficial)</summary>
 <br>
 
 all three are on the aur, install one with paru or yay
@@ -101,7 +103,7 @@ updates come in with the rest of your system updates
 </details>
 
 <details>
-    <summary><b>gentoo linux</b></summary>
+    <summary><b>gentoo linux</b> (unofficial)</summary>
 <br>
 
 via the [ahhh_overlay](https://github.com/AhhhSaturn/ahhh_overlay/tree/main/media-sound/swiftify)
