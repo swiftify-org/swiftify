@@ -30,6 +30,7 @@ struct LyricLine {
     quint32 startTimeMs = 0;
     quint32 endTimeMs = 0;
     QString words;
+    QString romaji;
 };
 
 /// spotify's color-lyrics, as the core returns them (SpotifyLyrics.swift)
@@ -59,6 +60,7 @@ class LyricsModel : public QAbstractListModel {
 public:
     enum Role {
         WordsRole = Qt::UserRole + 1,
+        RomajiRole,
         StartTimeMsRole,
         EndTimeMsRole,
     };

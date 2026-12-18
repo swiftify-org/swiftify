@@ -19,7 +19,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(Swiftify
-    VERSION 0.26.6
+    VERSION 0.26.9
     DESCRIPTION "A native Spotify client"
     LANGUAGES C CXX)
 
@@ -283,7 +283,7 @@ qt_add_resources(swiftify_app "swiftify_translations"
     FILES translations/ru.json translations/de.json)
 qt_add_qml_module(swiftify_app
     URI Swiftify
-    VERSION 0.26.6
+    VERSION 0.26.9
     SOURCES ${SWIFTIFY_SOURCES}
     QML_FILES ${SWIFTIFY_QML}
     RESOURCES resources/swiftify-icon.png resources/cameo.png
@@ -362,6 +362,15 @@ if(SWIFTIFY_LOCAL_VIDEO)
 endif()
 if(SWIFTIFY_DESKTOP_INTEGRATION)
     target_link_libraries(swiftify_app PUBLIC PkgConfig::PULSE)
+endif()
+if(UNIX AND NOT ANDROID AND NOT APPLE)
+    find_library(MECAB_LIBRARY mecab)
+    find_path(MECAB_INCLUDE_DIR mecab.h)
+    if(MECAB_LIBRARY AND MECAB_INCLUDE_DIR)
+        target_link_libraries(swiftify_app PUBLIC ${MECAB_LIBRARY})
+        target_include_directories(swiftify_app PUBLIC ${MECAB_INCLUDE_DIR})
+        target_compile_definitions(swiftify_app PUBLIC SWIFTIFY_HAS_MECAB)
+    endif()
 endif()
 if(APPLE)
     target_link_libraries(swiftify_app PUBLIC "-framework AppKit" "-framework MediaPlayer" "-framework QuartzCore")

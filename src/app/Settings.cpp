@@ -135,6 +135,10 @@ void Settings::load()
         m_visualizerShape = oneOf(raw, {QStringLiteral("bars"), QStringLiteral("wave")}, QStringLiteral("bars"));
     }
     {
+        const QString raw = stored<QString>(m_store, "lyricsRomajiMode", m_lyricsRomajiMode);
+        m_lyricsRomajiMode = oneOf(raw, {QStringLiteral("off"), QStringLiteral("partial"), QStringLiteral("full")}, QStringLiteral("partial"));
+    }
+    {
         const double raw = stored<double>(m_store, "visualizerSensitivity", m_visualizerSensitivity);
         m_visualizerSensitivity = std::clamp(raw, 0.6, 1.8);
     }
@@ -300,6 +304,17 @@ void Settings::setVisualizerShape(const QString &raw)
     m_visualizerShape = value;
     m_store.setValue(QStringLiteral("circularVisualizerShape"), value);
     emit visualizerShapeChanged();
+}
+
+void Settings::setLyricsRomajiMode(const QString &raw)
+{
+    const QString value = oneOf(raw, {QStringLiteral("off"), QStringLiteral("partial"), QStringLiteral("full")}, QStringLiteral("partial"));
+    if (m_lyricsRomajiMode == value) {
+        return;
+    }
+    m_lyricsRomajiMode = value;
+    m_store.setValue(QStringLiteral("lyricsRomajiMode"), value);
+    emit lyricsRomajiModeChanged();
 }
 
 void Settings::setVisualizerSensitivity(double raw)

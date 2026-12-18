@@ -29,6 +29,7 @@
 
 #include <QCoreApplication>
 #include <QLoggingCategory>
+#include <QPointer>
 #include <QQmlEngine>
 #include <QRandomGenerator>
 
@@ -793,6 +794,7 @@ void PlaybackController::startPlayback(const Song &song, bool recordHistory, boo
 QCoro::Task<> PlaybackController::runStartPlayback(Song song, CancelToken token, bool fromSearch, bool steppingBack,
                                                     quint32 crossfadeDurationMs, quint32 initialPositionMs)
 {
+    const QPointer<PlaybackController> self(this);
     QString failure;
     bool unavailable = false;
     bool cancelled = false;
@@ -805,6 +807,9 @@ QCoro::Task<> PlaybackController::runStartPlayback(Song song, CancelToken token,
             m_core->pause();
             while (!isCancelled(token) && isCurrent(song)) {
                 co_await QCoro::sleepFor(std::chrono::milliseconds(250));
+                if (!self) {
+                    co_return;
+                }
             }
             throw Cancelled();
         }
@@ -816,6 +821,9 @@ QCoro::Task<> PlaybackController::runStartPlayback(Song song, CancelToken token,
         if (song.isLocalFile() && song.isVideo) {
             if (m_audioOutputNeedsRestart || m_core->audioOutputStalled()) {
                 co_await m_core->restartAudioOutput();
+                if (!self) {
+                    co_return;
+                }
                 throwIfCancelled(token);
                 m_audioOutputNeedsRestart = false;
             }
@@ -828,6 +836,9 @@ QCoro::Task<> PlaybackController::runStartPlayback(Song song, CancelToken token,
             video->setVolume(float(m_volume));
             video->setSpectrumEnabled(m_visualizersEnabled && m_presentationActive);
             co_await video->openAndPlay(song.localPath(), initialPositionMs);
+            if (!self) {
+                co_return;
+            }
         } else {
             if (m_videoActive) {
                 stopVideoPlayer();
@@ -837,6 +848,9 @@ QCoro::Task<> PlaybackController::runStartPlayback(Song song, CancelToken token,
                 // whatever took the audio device left our output inert. a new song
                 // would load onto it and play silently.
                 co_await m_core->restartAudioOutput();
+                if (!self) {
+                    co_return;
+                }
                 throwIfCancelled(token);
                 m_audioOutputNeedsRestart = false;
             }
@@ -854,12 +868,21 @@ QCoro::Task<> PlaybackController::runStartPlayback(Song song, CancelToken token,
                     }
                     retry = true;
                 }
+                if (!self) {
+                    co_return;
+                }
                 if (retry) {
                     throwIfCancelled(token);
                     co_await m_core->playFile(song.localPath());
+                    if (!self) {
+                        co_return;
+                    }
                 }
             } else {
                 co_await m_session->ensureFreshPlaybackConnection();
+                if (!self) {
+                    co_return;
+                }
                 // another song may have been chosen while the connection was
                 // checked. starting this one now would play it under that one,
                 // or in its place
@@ -871,6 +894,9 @@ QCoro::Task<> PlaybackController::runStartPlayback(Song song, CancelToken token,
                         try {
                             co_await m_core->crossfadeTrack(song.uri, crossfadeDurationMs);
                         } catch (const SpotifyError &error) {
+                            if (!self) {
+                                co_return;
+                            }
                             if (error.kind() == SpotifyError::Kind::Superseded) {
                                 throw;
                             }
@@ -884,18 +910,30 @@ QCoro::Task<> PlaybackController::runStartPlayback(Song song, CancelToken token,
                 } catch (const SpotifyError &) {
                     retry = true;
                 }
+                if (!self) {
+                    co_return;
+                }
                 if (fallbackFromCrossfade && !retry) {
                     try {
                         co_await m_core->playTrack(song.uri);
                     } catch (const SpotifyError &) {
                         retry = true;
                     }
+                    if (!self) {
+                        co_return;
+                    }
                 }
                 if (retry) {
                     throwIfCancelled(token);
                     co_await m_session->ensureFreshPlaybackConnection(true);
+                    if (!self) {
+                        co_return;
+                    }
                     throwIfCancelled(token);
                     co_await m_core->playTrack(song.uri);
+                    if (!self) {
+                        co_return;
+                    }
                 }
             }
 #ifdef SWIFTIFY_HAS_LOCAL_VIDEO
@@ -914,6 +952,10 @@ QCoro::Task<> PlaybackController::runStartPlayback(Song song, CancelToken token,
     } catch (const SpotifyError &error) {
         failure = error.message();
         unavailable = error.kind() == SpotifyError::Kind::Unavailable;
+    }
+
+    if (!self) {
+        co_return;
     }
 
     const bool withdrawn = cancelled || isCancelled(token) || !isCurrent(song);
@@ -1020,11 +1062,15 @@ void PlaybackController::resume()
 
 QCoro::Task<> PlaybackController::runResume(CancelToken token)
 {
+    const QPointer<PlaybackController> self(this);
 #ifdef SWIFTIFY_HAS_LOCAL_VIDEO
     if (m_videoActive && m_video) {
         try {
             if (m_audioOutputNeedsRestart || m_core->audioOutputStalled()) {
                 co_await m_core->restartAudioOutput();
+                if (!self) {
+                    co_return;
+                }
                 throwIfCancelled(token);
                 m_audioOutputNeedsRestart = false;
             }
@@ -1033,8 +1079,14 @@ QCoro::Task<> PlaybackController::runResume(CancelToken token)
             setPlaying(true);
             syncMediaSession();
         } catch (const Cancelled &) {
+            if (!self) {
+                co_return;
+            }
             silenceWithdrawnPlayback();
         } catch (const SpotifyError &error) {
+            if (!self) {
+                co_return;
+            }
             if (!isCancelled(token)) {
                 reportError(QStringLiteral("Resuming playback"), error.message());
             }
@@ -1046,6 +1098,9 @@ QCoro::Task<> PlaybackController::runResume(CancelToken token)
     if (m_audioOutputNeedsRestart || m_core->audioOutputStalled()) {
         m_audioOutputNeedsRestart = true;
         co_await restartAudioOutput(token);
+        if (!self) {
+            co_return;
+        }
         m_playbackRequest.finish(token);
         co_return;
     }
@@ -1209,6 +1264,7 @@ void PlaybackController::prepareForSleep()
 
 QCoro::Task<> PlaybackController::restartAudioOutput(CancelToken token)
 {
+    const QPointer<PlaybackController> self(this);
     if (!m_currentSong) {
         m_audioOutputNeedsRestart = false;
         co_return;
@@ -1219,6 +1275,9 @@ QCoro::Task<> PlaybackController::restartAudioOutput(CancelToken token)
     try {
         setStatus(QStringLiteral("Loading"));
         co_await m_core->restartAudioOutput();
+        if (!self) {
+            co_return;
+        }
         throwIfCancelled(token);
         m_audioOutputNeedsRestart = false;
 
@@ -1227,8 +1286,14 @@ QCoro::Task<> PlaybackController::restartAudioOutput(CancelToken token)
         } else {
             // reconnect now instead of waiting for a dead session to time out
             co_await m_session->ensureFreshPlaybackConnection(true);
+            if (!self) {
+                co_return;
+            }
             throwIfCancelled(token);
             co_await m_core->playTrack(song.uri);
+        }
+        if (!self) {
+            co_return;
         }
         throwIfCancelled(token);
         if (!isCurrent(song)) {
@@ -1244,12 +1309,18 @@ QCoro::Task<> PlaybackController::restartAudioOutput(CancelToken token)
         syncMediaSession();
         co_return;
     } catch (const Cancelled &) {
+        if (!self) {
+            co_return;
+        }
         silenceWithdrawnPlayback();
         co_return;
     } catch (const SpotifyError &error) {
         failure = error.message();
     }
 
+    if (!self) {
+        co_return;
+    }
     if (isCancelled(token)) {
         silenceWithdrawnPlayback();
         co_return;
@@ -1695,6 +1766,7 @@ void PlaybackController::loadLyrics(const Song &song)
 
 QCoro::Task<> PlaybackController::runLoadLyrics(Song song, CancelToken token)
 {
+    const QPointer<PlaybackController> self(this);
     std::optional<Lyrics> lyrics;
     if (song.uri == QLatin1StringView(kLoadingTestUri)) {
         // nothing to ask anyone for
@@ -1710,7 +1782,7 @@ QCoro::Task<> PlaybackController::runLoadLyrics(Song song, CancelToken token)
         } catch (const SpotifyError &) {
         }
     }
-    if (isCancelled(token) || !isCurrent(song)) {
+    if (!self || isCancelled(token) || !isCurrent(song)) {
         co_return;
     }
     m_loadingLyrics = false;

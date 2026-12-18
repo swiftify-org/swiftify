@@ -47,6 +47,7 @@ class Settings : public QObject {
     /// are off; with them on, the circular style rounds them
     Q_PROPERTY(bool roundArtwork READ roundArtwork WRITE setRoundArtwork NOTIFY roundArtworkChanged FINAL)
     Q_PROPERTY(QString visualizerShape READ visualizerShape WRITE setVisualizerShape NOTIFY visualizerShapeChanged FINAL)
+    Q_PROPERTY(QString lyricsRomajiMode READ lyricsRomajiMode WRITE setLyricsRomajiMode NOTIFY lyricsRomajiModeChanged FINAL)
     Q_PROPERTY(double visualizerSensitivity READ visualizerSensitivity WRITE setVisualizerSensitivity NOTIFY visualizerSensitivityChanged FINAL)
     Q_PROPERTY(int streamingQuality READ streamingQuality WRITE setStreamingQuality NOTIFY streamingQualityChanged FINAL)
     Q_PROPERTY(bool normalizeVolume READ normalizeVolume WRITE setNormalizeVolume NOTIFY normalizeVolumeChanged FINAL)
@@ -137,6 +138,8 @@ public:
     /// bars or wave. stored under its first name, from when it applied to the ring alone
     QString visualizerShape() const { return m_visualizerShape; }
     void setVisualizerShape(const QString &value);
+    QString lyricsRomajiMode() const { return m_lyricsRomajiMode; }
+    void setLyricsRomajiMode(const QString &value);
     double visualizerSensitivity() const { return m_visualizerSensitivity; }
     void setVisualizerSensitivity(double value);
     /// kbps: 96, 160 or 320
@@ -232,6 +235,7 @@ signals:
     void continuousVisualizerChanged();
     void roundArtworkChanged();
     void visualizerShapeChanged();
+    void lyricsRomajiModeChanged();
     void visualizerSensitivityChanged();
     void streamingQualityChanged();
     void normalizeVolumeChanged();
@@ -279,6 +283,7 @@ private:
     bool m_continuousVisualizer = false;
     bool m_roundArtwork = false;
     QString m_visualizerShape = QStringLiteral("bars");
+    QString m_lyricsRomajiMode = QStringLiteral("partial");
     double m_visualizerSensitivity = 1.0;
     int m_streamingQuality = 160;
     bool m_normalizeVolume = false;
