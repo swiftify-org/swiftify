@@ -136,6 +136,16 @@ Item {
                     onActivated: (index) => Settings.continuousVisualizer = index === 1
                 }
                 ConfigSelection {
+                    text: qsTr("Japanese lyrics")
+                    currentIndex: Math.max(0, ["off", "partial", "full"].indexOf(Settings.lyricsRomajiMode))
+                    segments: [
+                        Segment { text: qsTr("Off"); symbol: "translate" },
+                        Segment { text: qsTr("Partial"); symbol: "subtitles" },
+                        Segment { text: qsTr("Full"); symbol: "abc" }
+                    ]
+                    onActivated: (index) => Settings.lyricsRomajiMode = ["off", "partial", "full"][index]
+                }
+                ConfigSelection {
                     text: qsTr("Shape")
                     enabled: Settings.visualizersEnabled && Settings.immersiveVisualizer
                     currentIndex: Settings.visualizerShape === "wave" ? 1 : 0

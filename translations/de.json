@@ -661,5 +661,9 @@
   "not a spotify artist: %1": "Kein Spotify-Interpret: %1",
   "the artist could not be read: %1": "Der Interpret konnte nicht gelesen werden: %1",
   "a required string was missing": "Ein erforderlicher String fehlte",
-  "a string was not valid utf-8": "Ein String war kein gültiges UTF-8"
+  "a string was not valid utf-8": "Ein String war kein gültiges UTF-8",
+  "Japanese lyrics": "Japanische Texte",
+  "Off": "Aus",
+  "Partial": "Teilweise",
+  "Full": "Vollständig"
 }
