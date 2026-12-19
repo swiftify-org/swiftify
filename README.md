@@ -418,6 +418,28 @@ download is retried with `curl.exe` using the system certificate store.
 
 </details>
 
+### extra build features
+
+some features pull in heavier dependencies and are off by default to keep normal builds light. pass `-D<OPTION>=ON` to `cmake` to enable them (or set them as environment variables with the Arch `PKGBUILD`).
+
+| option | default | extra dependencies | what it does |
+|--------|---------|--------------------|--------------|
+| `SWIFTIFY_LOCAL_VIDEO` | `OFF` | Qt Multimedia (`qt6-multimedia`, `qtmultimedia` on macOS/Windows) | play local video files (`.mp4`, `.mkv`, `.webm`, etc.) in the immersive player, audio-only everywhere else |
+
+for example, with cmake
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DSWIFTIFY_LOCAL_VIDEO=ON
+cmake --build build
+```
+
+or with the arch `PKGBUILD`
+
+```sh
+cd packaging/arch
+SWIFTIFY_LOCAL_VIDEO=ON makepkg -si
+```
+
 ## authors
 
 Swiftify was developed by [shred0s](https://github.com/shred0s) at [github.com/swiftify-org/swiftify](https://github.com/swiftify-org/swiftify), with help from everyone below
