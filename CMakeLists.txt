@@ -401,16 +401,25 @@ if(WIN32)
         #include <roapi.h>
         #include <windows.media.h>
         #include <systemmediatransportcontrolsinterop.h>
-        using Handler = ABI::Windows::Foundation::ITypedEventHandler<
+        using ButtonHandler = ABI::Windows::Foundation::ITypedEventHandler<
             ABI::Windows::Media::SystemMediaTransportControls *,
             ABI::Windows::Media::SystemMediaTransportControlsButtonPressedEventArgs *>;
+        using PositionHandler = ABI::Windows::Foundation::ITypedEventHandler<
+            ABI::Windows::Media::SystemMediaTransportControls *,
+            ABI::Windows::Media::PlaybackPositionChangeRequestedEventArgs *>;
         int main()
         {
             ABI::Windows::Media::ISystemMediaTransportControls *controls = nullptr;
+            ABI::Windows::Media::ISystemMediaTransportControls2 *controls2 = nullptr;
+            ABI::Windows::Media::ISystemMediaTransportControlsTimelineProperties *timeline = nullptr;
             ABI::Windows::Media::IMusicDisplayProperties2 *music = nullptr;
             ISystemMediaTransportControlsInterop *interop = nullptr;
-            Handler *handler = nullptr;
-            return __uuidof(Handler).Data1 != 0 && !controls && !music && !interop && !handler ? 0 : 1;
+            ButtonHandler *buttonHandler = nullptr;
+            PositionHandler *positionHandler = nullptr;
+            const auto *timelineClass = RuntimeClass_Windows_Media_SystemMediaTransportControlsTimelineProperties;
+            return __uuidof(ButtonHandler).Data1 != 0 && __uuidof(PositionHandler).Data1 != 0
+                && timelineClass && !controls && !controls2 && !timeline && !music
+                && !interop && !buttonHandler && !positionHandler ? 0 : 1;
         }
     ]=] SWIFTIFY_HAVE_SMTC)
     unset(CMAKE_REQUIRED_LIBRARIES)

@@ -46,6 +46,7 @@ public:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
     void handleMediaButton(int button);
+    void handleMediaSeek(qint64 positionMs);
 
 private:
     struct Native;
@@ -58,6 +59,8 @@ private:
     void initializeMediaControls();
     void updateMediaControls();
     void updateMediaMetadata();
+    void updateMediaTimeline();
+    void checkMediaPositionJump();
 
     PlaybackController *m_player;
     Theme *m_theme;

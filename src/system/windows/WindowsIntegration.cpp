@@ -22,12 +22,15 @@
 #include "theme/Theme.h"
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QImage>
+#include <QLoggingCategory>
 #include <QPlatformSurfaceEvent>
 #include <QQuickWindow>
 #include <QSet>
 #include <QStyle>
 #include <QTimer>
+#include <QUrl>
 #include <QWindow>
 
 #include <windows.h>
@@ -55,8 +58,11 @@
 #include <atomic>
 #include <cwchar>
 #include <functional>
+#include <limits>
 
 namespace swiftify {
+
+Q_LOGGING_CATEGORY(lcWindows, "swiftify.windows")
 
 namespace {
 
@@ -74,12 +80,34 @@ COLORREF nativeColor(const QColor &color)
     return RGB(color.red(), color.green(), color.blue());
 }
 
+qint64 effectiveDurationMs(const PlaybackController *player)
+{
+    if (!player || !player->hasSong()) return 0;
+    return std::max<qint64>(player->durationMs(), player->currentSong().durationMs);
+}
+
 #ifdef SWIFTIFY_HAVE_SMTC
+/// how far a position may stray from the clock before SMTC is resynced
+constexpr qint64 kJumpToleranceMs = 1500;
+/// WinRT TimeSpan ticks (100 ns) per millisecond
+constexpr qint64 kTicksPerMillisecond = 10'000;
+
+ABI::Windows::Foundation::TimeSpan timeSpanFromMs(qint64 milliseconds)
+{
+    ABI::Windows::Foundation::TimeSpan span {};
+    span.Duration = std::max<qint64>(milliseconds, 0) * kTicksPerMillisecond;
+    return span;
+}
+
 // the media buttons' handler, written out by hand: wrl's Callback lives in
 // <wrl/event.h>, which only msvc's sdk ships, and mingw has to build this too
 using ButtonPressedHandler = ABI::Windows::Foundation::ITypedEventHandler<
     ABI::Windows::Media::SystemMediaTransportControls *,
     ABI::Windows::Media::SystemMediaTransportControlsButtonPressedEventArgs *>;
+
+using PositionChangeRequestedHandler = ABI::Windows::Foundation::ITypedEventHandler<
+    ABI::Windows::Media::SystemMediaTransportControls *,
+    ABI::Windows::Media::PlaybackPositionChangeRequestedEventArgs *>;
 
 class ButtonPressedCallback final : public ButtonPressedHandler
 {
@@ -127,6 +155,53 @@ private:
     std::atomic<ULONG> m_references {1};
     Function m_function;
 };
+
+class PositionChangeRequestedCallback final : public PositionChangeRequestedHandler
+{
+public:
+    using Function = std::function<void(ABI::Windows::Foundation::TimeSpan)>;
+
+    explicit PositionChangeRequestedCallback(Function function)
+        : m_function(std::move(function))
+    {
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **object) override
+    {
+        if (!object) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IAgileObject)
+            || IsEqualIID(riid, __uuidof(PositionChangeRequestedHandler))) {
+            *object = static_cast<PositionChangeRequestedHandler *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *object = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_references; }
+
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG remaining = --m_references;
+        if (remaining == 0) delete this;
+        return remaining;
+    }
+
+    HRESULT STDMETHODCALLTYPE Invoke(ABI::Windows::Media::ISystemMediaTransportControls *,
+                                     ABI::Windows::Media::IPlaybackPositionChangeRequestedEventArgs *args) override
+    {
+        ABI::Windows::Foundation::TimeSpan position {};
+        if (args && SUCCEEDED(args->get_RequestedPlaybackPosition(&position))) {
+            m_function(position);
+        }
+        return S_OK;
+    }
+
+private:
+    std::atomic<ULONG> m_references {1};
+    Function m_function;
+};
 #endif
 
 } // namespace
@@ -141,13 +216,35 @@ struct WindowsIntegration::Native {
     std::array<HICON, 4> icons {};
 
 #ifdef SWIFTIFY_HAVE_SMTC
+    bool ownsWinRt = false;
     Microsoft::WRL::ComPtr<ABI::Windows::Media::ISystemMediaTransportControls> controls;
+    Microsoft::WRL::ComPtr<ABI::Windows::Media::ISystemMediaTransportControls2> controls2;
+    Microsoft::WRL::ComPtr<ABI::Windows::Media::ISystemMediaTransportControlsTimelineProperties> timeline;
     EventRegistrationToken buttonToken {};
+    EventRegistrationToken positionToken {};
+    QElapsedTimer timelineUpdatedAt;
+    qint64 publishedPositionMs = 0;
+    qint64 publishedDurationMs = -1;
+    bool publishedPlaying = false;
+    bool controlsInitialized = false;
+    bool publishedHasSong = false;
+    bool publishedControlsPlaying = false;
+    bool publishedCanNext = false;
+    bool publishedCanPrevious = false;
+    bool metadataInitialized = false;
+    bool metadataHasSong = false;
+    QString metadataTitle;
+    QString metadataArtist;
+    QString metadataAlbum;
+    QUrl artworkUrl;
 #endif
 
     Native()
     {
         ownsCom = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+#ifdef SWIFTIFY_HAVE_SMTC
+        ownsWinRt = SUCCEEDED(RoInitialize(RO_INIT_SINGLETHREADED));
+#endif
         const std::array<QStyle::StandardPixmap, 4> symbols {
             QStyle::SP_MediaSkipBackward, QStyle::SP_MediaPlay,
             QStyle::SP_MediaPause, QStyle::SP_MediaSkipForward
@@ -160,6 +257,14 @@ struct WindowsIntegration::Native {
     void cleanupMediaControls()
     {
 #ifdef SWIFTIFY_HAVE_SMTC
+        if (controls2) {
+            if (positionToken.value != 0) {
+                controls2->remove_PlaybackPositionChangeRequested(positionToken);
+                positionToken.value = 0;
+            }
+            controls2.Reset();
+        }
+        timeline.Reset();
         if (controls) {
             if (buttonToken.value != 0) {
                 controls->remove_ButtonPressed(buttonToken);
@@ -168,6 +273,21 @@ struct WindowsIntegration::Native {
             controls->put_IsEnabled(false);
             controls.Reset();
         }
+        timelineUpdatedAt.invalidate();
+        publishedPositionMs = 0;
+        publishedDurationMs = -1;
+        publishedPlaying = false;
+        controlsInitialized = false;
+        publishedHasSong = false;
+        publishedControlsPlaying = false;
+        publishedCanNext = false;
+        publishedCanPrevious = false;
+        metadataInitialized = false;
+        metadataHasSong = false;
+        metadataTitle.clear();
+        metadataArtist.clear();
+        metadataAlbum.clear();
+        artworkUrl.clear();
 #endif
     }
 
@@ -181,6 +301,9 @@ struct WindowsIntegration::Native {
             if (icon) DestroyIcon(icon);
         }
         cleanupMediaControls();
+#ifdef SWIFTIFY_HAVE_SMTC
+        if (ownsWinRt) RoUninitialize();
+#endif
         if (ownsCom) CoUninitialize();
     }
 
@@ -334,16 +457,22 @@ WindowsIntegration::WindowsIntegration(PlaybackController *player, Theme *theme,
     connect(m_theme, &Theme::schemeChanged, this, &WindowsIntegration::styleWindow);
     connect(m_player, &PlaybackController::playingChanged, this, &WindowsIntegration::updateButtons);
     connect(m_player, &PlaybackController::playingChanged, this, &WindowsIntegration::updateMediaControls);
+    connect(m_player, &PlaybackController::playingChanged, this, &WindowsIntegration::updateMediaTimeline);
     connect(m_player, &PlaybackController::queueChanged, this, &WindowsIntegration::updateButtons);
     connect(m_player, &PlaybackController::queueChanged, this, &WindowsIntegration::updateMediaControls);
     connect(m_player, &PlaybackController::currentSongChanged, this, &WindowsIntegration::updateButtons);
     connect(m_player, &PlaybackController::currentSongChanged, this, &WindowsIntegration::updateMediaControls);
     connect(m_player, &PlaybackController::currentSongChanged, this, &WindowsIntegration::updateMediaMetadata);
+    connect(m_player, &PlaybackController::currentSongChanged, this, &WindowsIntegration::updateMediaTimeline);
     connect(m_player, &PlaybackController::mediaStateChanged, this, &WindowsIntegration::updateMediaControls);
     connect(m_player, &PlaybackController::mediaStateChanged, this, &WindowsIntegration::updateMediaMetadata);
+    connect(m_player, &PlaybackController::mediaStateChanged, this, &WindowsIntegration::updateMediaTimeline);
     connect(m_player, &PlaybackController::loadingChanged, this, &WindowsIntegration::updateProgress);
+    connect(m_player, &PlaybackController::loadingChanged, this, &WindowsIntegration::updateMediaTimeline);
     connect(m_player, &PlaybackController::livePositionChanged, this, &WindowsIntegration::updateProgress);
+    connect(m_player, &PlaybackController::positionChanged, this, &WindowsIntegration::checkMediaPositionJump);
     connect(m_player, &PlaybackController::durationChanged, this, &WindowsIntegration::updateProgress);
+    connect(m_player, &PlaybackController::durationChanged, this, &WindowsIntegration::updateMediaTimeline);
 }
 
 WindowsIntegration::~WindowsIntegration()
@@ -506,10 +635,10 @@ void WindowsIntegration::updateProgress()
         m_native->taskbar->SetProgressState(handle, TBPF_NOPROGRESS);
     } else if (m_player->isLoading()) {
         m_native->taskbar->SetProgressState(handle, TBPF_INDETERMINATE);
-    } else if (m_player->durationMs() > 0) {
+    } else if (const qint64 durationMs = effectiveDurationMs(m_player); durationMs > 0) {
         m_native->taskbar->SetProgressState(handle, m_player->isPlaying() ? TBPF_NORMAL : TBPF_PAUSED);
         m_native->taskbar->SetProgressValue(handle,
-            std::min<quint64>(m_player->livePositionMs(), m_player->durationMs()), m_player->durationMs());
+            std::min<quint64>(m_player->livePositionMs(), quint64(durationMs)), quint64(durationMs));
     } else {
         m_native->taskbar->SetProgressState(handle, TBPF_NOPROGRESS);
     }
@@ -558,11 +687,13 @@ void WindowsIntegration::initializeMediaControls()
 
     ComPtr<ISystemMediaTransportControlsInterop> interop;
     HStringReference smtcId(RuntimeClass_Windows_Media_SystemMediaTransportControls);
-    if (FAILED(RoGetActivationFactory(smtcId.Get(), IID_PPV_ARGS(&interop))) || !interop) {
+    if (const HRESULT hr = RoGetActivationFactory(smtcId.Get(), IID_PPV_ARGS(&interop)); FAILED(hr) || !interop) {
+        qCWarning(lcWindows) << "Could not activate SystemMediaTransportControls factory (0x" << Qt::hex << quint32(hr) << ")";
         return;
     }
 
-    if (FAILED(interop->GetForWindow(handle, IID_PPV_ARGS(&m_native->controls))) || !m_native->controls) {
+    if (const HRESULT hr = interop->GetForWindow(handle, IID_PPV_ARGS(&m_native->controls)); FAILED(hr) || !m_native->controls) {
+        qCWarning(lcWindows) << "Could not get SystemMediaTransportControls for window (0x" << Qt::hex << quint32(hr) << ")";
         return;
     }
 
@@ -573,19 +704,48 @@ void WindowsIntegration::initializeMediaControls()
     m_native->controls->put_IsNextEnabled(true);
     m_native->controls->put_IsPreviousEnabled(true);
 
+    QPointer<WindowsIntegration> self(this);
     m_native->buttonToken.value = 0;
     // the buttons are pressed on a thread of windows' own; the press is
     // queued onto this one
     ComPtr<ButtonPressedHandler> handler;
-    handler.Attach(new ButtonPressedCallback([this](SystemMediaTransportControlsButton button) {
-        QMetaObject::invokeMethod(this, [this, button] {
-            handleMediaButton(int(button));
+    handler.Attach(new ButtonPressedCallback([self](SystemMediaTransportControlsButton button) {
+        if (!self) return;
+        QMetaObject::invokeMethod(self, [self, button] {
+            if (self) self->handleMediaButton(int(button));
         }, Qt::QueuedConnection);
     }));
     m_native->controls->add_ButtonPressed(handler.Get(), &m_native->buttonToken);
 
+    m_native->positionToken.value = 0;
+    if (const HRESULT hr = m_native->controls.As(&m_native->controls2); SUCCEEDED(hr) && m_native->controls2) {
+        m_native->controls2->put_PlaybackRate(1.0);
+        ComPtr<IInspectable> timelineInstance;
+        HStringReference timelineId(RuntimeClass_Windows_Media_SystemMediaTransportControlsTimelineProperties);
+        if (const HRESULT timelineHr = RoActivateInstance(timelineId.Get(), &timelineInstance);
+            SUCCEEDED(timelineHr) && timelineInstance) {
+            if (const HRESULT asHr = timelineInstance.As(&m_native->timeline); FAILED(asHr)) {
+                qCWarning(lcWindows) << "Could not query SMTC timeline properties interface (0x" << Qt::hex << quint32(asHr) << ")";
+            }
+        } else {
+            qCWarning(lcWindows) << "Could not activate SMTC timeline properties (0x" << Qt::hex << quint32(timelineHr) << ")";
+        }
+        ComPtr<PositionChangeRequestedHandler> seekHandler;
+        seekHandler.Attach(new PositionChangeRequestedCallback([self](TimeSpan position) {
+            if (!self) return;
+            const qint64 positionMs = std::max<qint64>(position.Duration / kTicksPerMillisecond, 0);
+            QMetaObject::invokeMethod(self, [self, positionMs] {
+                if (self) self->handleMediaSeek(positionMs);
+            }, Qt::QueuedConnection);
+        }));
+        m_native->controls2->add_PlaybackPositionChangeRequested(seekHandler.Get(), &m_native->positionToken);
+    } else {
+        qCWarning(lcWindows) << "Could not query ISystemMediaTransportControls2 (0x" << Qt::hex << quint32(hr) << ")";
+    }
+
     updateMediaMetadata();
     updateMediaControls();
+    updateMediaTimeline();
 }
 
 void WindowsIntegration::handleMediaButton(int button)
@@ -612,28 +772,67 @@ void WindowsIntegration::handleMediaButton(int button)
     }
 }
 
+void WindowsIntegration::handleMediaSeek(qint64 positionMs)
+{
+    if (!m_player->hasSong()) return;
+    const qint64 durationMs = effectiveDurationMs(m_player);
+    const qint64 clamped = durationMs > 0
+        ? std::clamp<qint64>(positionMs, 0, durationMs)
+        : std::max<qint64>(positionMs, 0);
+    m_player->seek(int(std::min<qint64>(clamped, std::numeric_limits<int>::max())));
+    updateMediaTimeline();
+}
+
 void WindowsIntegration::updateMediaControls()
 {
     if (!m_native || !m_native->controls) return;
+    const bool hasSong = m_player->hasSong();
+    const bool playing = hasSong && m_player->isPlaying();
+    const bool canNext = hasSong && m_player->canSkipForward();
+    const bool canPrevious = hasSong && m_player->canSkipBackward();
+    if (m_native->controlsInitialized
+        && m_native->publishedHasSong == hasSong
+        && m_native->publishedControlsPlaying == playing
+        && m_native->publishedCanNext == canNext
+        && m_native->publishedCanPrevious == canPrevious) {
+        return;
+    }
+    m_native->controlsInitialized = true;
+    m_native->publishedHasSong = hasSong;
+    m_native->publishedControlsPlaying = playing;
+    m_native->publishedCanNext = canNext;
+    m_native->publishedCanPrevious = canPrevious;
+
     using namespace ABI::Windows::Media;
-    if (!m_player->hasSong()) {
+    if (!hasSong) {
         m_native->controls->put_PlaybackStatus(MediaPlaybackStatus_Closed);
         m_native->controls->put_IsPlayEnabled(false);
         m_native->controls->put_IsPauseEnabled(false);
         m_native->controls->put_IsNextEnabled(false);
         m_native->controls->put_IsPreviousEnabled(false);
     } else {
-        m_native->controls->put_PlaybackStatus(m_player->isPlaying() ? MediaPlaybackStatus_Playing : MediaPlaybackStatus_Paused);
+        m_native->controls->put_PlaybackStatus(playing ? MediaPlaybackStatus_Playing : MediaPlaybackStatus_Paused);
         m_native->controls->put_IsPlayEnabled(true);
         m_native->controls->put_IsPauseEnabled(true);
-        m_native->controls->put_IsNextEnabled(m_player->canSkipForward());
-        m_native->controls->put_IsPreviousEnabled(m_player->canSkipBackward());
+        m_native->controls->put_IsNextEnabled(canNext);
+        m_native->controls->put_IsPreviousEnabled(canPrevious);
     }
 }
 
 void WindowsIntegration::updateMediaMetadata()
 {
     if (!m_native || !m_native->controls) return;
+    const bool hasSong = m_player->hasSong();
+    const Song song = hasSong ? m_player->currentSong() : Song {};
+    if (m_native->metadataInitialized
+        && m_native->metadataHasSong == hasSong
+        && (!hasSong || (m_native->metadataTitle == song.name
+                         && m_native->metadataArtist == song.artists
+                         && m_native->metadataAlbum == song.albumName
+                         && m_native->artworkUrl == song.artworkUrl))) {
+        return;
+    }
+
     using namespace ABI::Windows::Media;
     using namespace ABI::Windows::Foundation;
     using namespace ABI::Windows::Storage::Streams;
@@ -646,13 +845,23 @@ void WindowsIntegration::updateMediaMetadata()
         return;
     }
 
-    if (!m_player->hasSong()) {
+    m_native->metadataInitialized = true;
+    m_native->metadataHasSong = hasSong;
+
+    if (!hasSong) {
+        m_native->metadataTitle.clear();
+        m_native->metadataArtist.clear();
+        m_native->metadataAlbum.clear();
+        m_native->artworkUrl.clear();
         updater->ClearAll();
         updater->Update();
         return;
     }
 
-    const Song song = m_player->currentSong();
+    m_native->metadataTitle = song.name;
+    m_native->metadataArtist = song.artists;
+    m_native->metadataAlbum = song.albumName;
+
     updater->put_Type(MediaPlaybackType_Music);
 
     ComPtr<IMusicDisplayProperties> music;
@@ -667,42 +876,108 @@ void WindowsIntegration::updateMediaMetadata()
 
         // the album title came in the interface's second version
         ComPtr<IMusicDisplayProperties2> music2;
-        if (!song.albumName.isEmpty() && SUCCEEDED(music.As(&music2)) && music2) {
+        if (SUCCEEDED(music.As(&music2)) && music2) {
             HString album;
             album.Set(reinterpret_cast<const wchar_t *>(song.albumName.utf16()), UINT32(song.albumName.length()));
             music2->put_AlbumTitle(album.Get());
         }
     }
 
-    if (song.artworkUrl.isValid()) {
-        ComPtr<IUriRuntimeClassFactory> uriFactory;
-        HStringReference uriClassName(RuntimeClass_Windows_Foundation_Uri);
-        if (SUCCEEDED(RoGetActivationFactory(uriClassName.Get(), IID_PPV_ARGS(&uriFactory))) && uriFactory) {
-            const QString urlStr = song.artworkUrl.toString();
-            HString uriHStr;
-            uriHStr.Set(reinterpret_cast<const wchar_t *>(urlStr.utf16()), UINT32(urlStr.length()));
-            ComPtr<IUriRuntimeClass> uri;
-            if (SUCCEEDED(uriFactory->CreateUri(uriHStr.Get(), &uri)) && uri) {
-                ComPtr<IRandomAccessStreamReferenceStatics> streamStatics;
-                HStringReference streamClassName(RuntimeClass_Windows_Storage_Streams_RandomAccessStreamReference);
-                if (SUCCEEDED(RoGetActivationFactory(streamClassName.Get(), IID_PPV_ARGS(&streamStatics))) && streamStatics) {
-                    ComPtr<IRandomAccessStreamReference> thumbnail;
-                    if (SUCCEEDED(streamStatics->CreateFromUri(uri.Get(), &thumbnail)) && thumbnail) {
-                        updater->put_Thumbnail(thumbnail.Get());
+    if (song.artworkUrl != m_native->artworkUrl) {
+        m_native->artworkUrl = song.artworkUrl;
+        bool thumbnailSet = false;
+        if (song.artworkUrl.isValid() && !song.artworkUrl.isLocalFile()) {
+            ComPtr<IUriRuntimeClassFactory> uriFactory;
+            HStringReference uriClassName(RuntimeClass_Windows_Foundation_Uri);
+            if (SUCCEEDED(RoGetActivationFactory(uriClassName.Get(), IID_PPV_ARGS(&uriFactory))) && uriFactory) {
+                const QString urlStr = song.artworkUrl.toString();
+                HString uriHStr;
+                uriHStr.Set(reinterpret_cast<const wchar_t *>(urlStr.utf16()), UINT32(urlStr.length()));
+                ComPtr<IUriRuntimeClass> uri;
+                if (SUCCEEDED(uriFactory->CreateUri(uriHStr.Get(), &uri)) && uri) {
+                    ComPtr<IRandomAccessStreamReferenceStatics> streamStatics;
+                    HStringReference streamClassName(RuntimeClass_Windows_Storage_Streams_RandomAccessStreamReference);
+                    if (SUCCEEDED(RoGetActivationFactory(streamClassName.Get(), IID_PPV_ARGS(&streamStatics))) && streamStatics) {
+                        ComPtr<IRandomAccessStreamReference> thumbnail;
+                        if (SUCCEEDED(streamStatics->CreateFromUri(uri.Get(), &thumbnail)) && thumbnail) {
+                            updater->put_Thumbnail(thumbnail.Get());
+                            thumbnailSet = true;
+                        }
                     }
                 }
             }
+        }
+        if (!thumbnailSet) {
+            updater->put_Thumbnail(nullptr);
         }
     }
 
     updater->Update();
 }
+
+void WindowsIntegration::updateMediaTimeline()
+{
+    if (!m_native || !m_native->controls2 || !m_native->timeline) return;
+    using namespace ABI::Windows::Foundation;
+
+    const qint64 durationMs = effectiveDurationMs(m_player);
+    if (!m_player->hasSong() || durationMs <= 0) {
+        const TimeSpan zero = timeSpanFromMs(0);
+        m_native->timeline->put_StartTime(zero);
+        m_native->timeline->put_EndTime(zero);
+        m_native->timeline->put_MinSeekTime(zero);
+        m_native->timeline->put_MaxSeekTime(zero);
+        m_native->timeline->put_Position(zero);
+        m_native->controls2->UpdateTimelineProperties(m_native->timeline.Get());
+        m_native->timelineUpdatedAt.invalidate();
+        m_native->publishedPositionMs = 0;
+        m_native->publishedDurationMs = durationMs;
+        m_native->publishedPlaying = false;
+        return;
+    }
+
+    const qint64 positionMs = std::clamp<qint64>(m_player->livePositionMs(), 0, durationMs);
+    const TimeSpan start = timeSpanFromMs(0);
+    const TimeSpan end = timeSpanFromMs(durationMs);
+    const TimeSpan position = timeSpanFromMs(positionMs);
+    m_native->timeline->put_StartTime(start);
+    m_native->timeline->put_EndTime(end);
+    m_native->timeline->put_MinSeekTime(start);
+    m_native->timeline->put_MaxSeekTime(end);
+    m_native->timeline->put_Position(position);
+
+    m_native->controls2->put_PlaybackRate(1.0);
+    m_native->controls2->UpdateTimelineProperties(m_native->timeline.Get());
+
+    m_native->publishedPositionMs = positionMs;
+    m_native->publishedDurationMs = durationMs;
+    m_native->publishedPlaying = m_player->isPlaying();
+    m_native->timelineUpdatedAt.start();
+}
+
+void WindowsIntegration::checkMediaPositionJump()
+{
+    if (!m_native || !m_native->controls2 || !m_native->timeline || !m_player->hasSong()) return;
+    const qint64 durationMs = effectiveDurationMs(m_player);
+    if (!m_native->timelineUpdatedAt.isValid() || m_native->publishedDurationMs != durationMs) {
+        updateMediaTimeline();
+        return;
+    }
+    const qint64 expected = m_native->publishedPositionMs
+        + (m_native->publishedPlaying ? m_native->timelineUpdatedAt.elapsed() : 0);
+    if (qAbs(qint64(m_player->livePositionMs()) - expected) > kJumpToleranceMs) {
+        updateMediaTimeline();
+    }
+}
 #else
 // built without the media controls: the headers had no declarations for them
 void WindowsIntegration::initializeMediaControls() {}
 void WindowsIntegration::handleMediaButton(int) {}
+void WindowsIntegration::handleMediaSeek(qint64) {}
 void WindowsIntegration::updateMediaControls() {}
 void WindowsIntegration::updateMediaMetadata() {}
+void WindowsIntegration::updateMediaTimeline() {}
+void WindowsIntegration::checkMediaPositionJump() {}
 #endif
 
 } // namespace swiftify

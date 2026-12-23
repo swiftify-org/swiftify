@@ -566,6 +566,10 @@ private slots:
         QTRY_VERIFY(!rig.player.isPlaying());
         integration.handleMediaButton(0); // Play
         QTRY_VERIFY(rig.player.isPlaying());
+        integration.handleMediaSeek(45'000);
+        QTRY_COMPARE(rig.player.livePositionMs(), quint32(45'000));
+        integration.handleMediaSeek(999'999);
+        QTRY_COMPARE(rig.player.livePositionMs(), quint32(first.durationMs));
         integration.handleMediaButton(6); // Next
         QTRY_VERIFY(rig.player.currentSong().uri != first.uri);
         integration.handleMediaButton(7); // Previous
