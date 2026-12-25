@@ -177,42 +177,43 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
-  macos:
-    # apple silicon with xcode 27. the icon uses icon composer features xcode
-    # 26's actool can't open. the image is still a preview
-    runs-on: xcode-27
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: version
-        run: |
-          version="$(sed -n '/^project(Swiftify/,/VERSION/s/^ *VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)"
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "the tag $GITHUB_REF_NAME does not match the version $version in CMakeLists.txt" >&2
-            exit 1
-          fi
-
-      - uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
-        with:
-          version: 6.12.0
-          host: mac
-          target: desktop
-          arch: clang_64
-          modules: qtshadertools qtwebsockets
-          cache: true
-
-      - name: build
-        run: ./tools/build-macos-dmg.sh --qt "$QT_ROOT_DIR" --out dist
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos
-          path: dist/*.dmg
-          if-no-files-found: error
+  # temporarily disabled due to github macos runner issues
+  # macos:
+  #   # apple silicon with xcode 27. the icon uses icon composer features xcode
+  #   # 26's actool can't open. the image is still a preview
+  #   runs-on: xcode-27
+  #   steps:
+  #     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  #
+  #     - name: version
+  #       run: |
+  #         version="$(sed -n '/^project(Swiftify/,/VERSION/s/^ *VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)"
+  #         if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+  #           echo "the tag $GITHUB_REF_NAME does not match the version $version in CMakeLists.txt" >&2
+  #           exit 1
+  #         fi
+  #
+  #     - uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
+  #       with:
+  #         version: 6.12.0
+  #         host: mac
+  #         target: desktop
+  #         arch: clang_64
+  #         modules: qtshadertools qtwebsockets
+  #         cache: true
+  #
+  #     - name: build
+  #       run: ./tools/build-macos-dmg.sh --qt "$QT_ROOT_DIR" --out dist
+  #
+  #     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+  #       with:
+  #         name: macos
+  #         path: dist/*.dmg
+  #         if-no-files-found: error
 
   release:
     if: github.ref_type == 'tag' || inputs.create_release == true
-    needs: [windows, linux, macos]
+    needs: [windows, linux] # macos temporarily removed due to github macos runner issues
     runs-on: ubuntu-24.04
     permissions:
       contents: write
