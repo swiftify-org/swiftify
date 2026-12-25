@@ -102,6 +102,7 @@ function Invoke-Native {
                 $project = Split-Path -Leaf $build
                 if ($project -eq 'swiftify') {
                     New-FixtureFile "$prefix\bin\swiftify.exe"
+                    New-FixtureFile "$prefix\swiftify-with-logs.bat"
                     New-FixtureFile "$prefix\share\licenses\swiftify\LICENSE"
                     foreach ($license in $script:thirdPartyLicenses) {
                         New-FixtureFile "$prefix\share\licenses\swiftify\$license"
@@ -139,6 +140,7 @@ try {
     $parameters = @{ QtPath = $qtPath; MingwPath = $mingwPath; BuildRoot = $buildRoot; InstallPrefix = $installPrefix; Jobs = 2 }
     Invoke-WindowsBuild @parameters
     Assert-True (Test-Path -LiteralPath "$installPrefix\bin\swiftify.exe") 'Swiftify was not installed.'
+    Assert-True (Test-Path -LiteralPath "$installPrefix\swiftify-with-logs.bat") 'The Windows logging launcher was not installed.'
     Assert-True (Test-Path -LiteralPath "$installPrefix\share\licenses\swiftify\LICENSE") 'The license was not installed.'
     foreach ($license in $script:thirdPartyLicenses) {
         Assert-True (Test-Path -LiteralPath "$installPrefix\share\licenses\swiftify\$license") "$license was not installed."

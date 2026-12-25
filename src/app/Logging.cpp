@@ -24,8 +24,13 @@
 #include <QFile>
 #include <QSettings>
 
+#include <atomic>
+#include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <exception>
 
 #ifdef Q_OS_UNIX
 #include <unistd.h>
@@ -51,6 +56,216 @@ namespace {
 
 bool s_active = false;
 int s_consoleFd = -1;
+std::atomic_flag s_crashLogged {};
+
+void writeRaw(const char *data, size_t size)
+{
+    if (!data || size == 0) {
+        return;
+    }
+#ifdef Q_OS_WIN
+    const HANDLE hErr = GetStdHandle(STD_ERROR_HANDLE);
+    if (hErr != INVALID_HANDLE_VALUE && hErr != nullptr) {
+        DWORD written = 0;
+        WriteFile(hErr, data, static_cast<DWORD>(size), &written, nullptr);
+    }
+    if (s_consoleFd >= 0) {
+        _write(s_consoleFd, data, static_cast<unsigned int>(size));
+    }
+#else
+    [[maybe_unused]] const ssize_t errWritten = ::write(STDERR_FILENO, data, size);
+    if (s_consoleFd >= 0) {
+        [[maybe_unused]] const ssize_t consoleWritten = ::write(s_consoleFd, data, size);
+    }
+#endif
+}
+
+void writeRawCString(const char *text)
+{
+    if (text) {
+        writeRaw(text, std::strlen(text));
+    }
+}
+
+void flushRawOutputs()
+{
+    fflush(stderr);
+    fflush(stdout);
+#ifdef Q_OS_WIN
+    const HANDLE hErr = GetStdHandle(STD_ERROR_HANDLE);
+    if (hErr != INVALID_HANDLE_VALUE && hErr != nullptr) {
+        FlushFileBuffers(hErr);
+    }
+#endif
+}
+
+#ifdef Q_OS_WIN
+const char *exceptionName(DWORD code)
+{
+    switch (code) {
+    case EXCEPTION_ACCESS_VIOLATION:         return "EXCEPTION_ACCESS_VIOLATION";
+    case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:    return "EXCEPTION_ARRAY_BOUNDS_EXCEEDED";
+    case EXCEPTION_BREAKPOINT:               return "EXCEPTION_BREAKPOINT";
+    case EXCEPTION_DATATYPE_MISALIGNMENT:    return "EXCEPTION_DATATYPE_MISALIGNMENT";
+    case EXCEPTION_FLT_DENORMAL_OPERAND:     return "EXCEPTION_FLT_DENORMAL_OPERAND";
+    case EXCEPTION_FLT_DIVIDE_BY_ZERO:       return "EXCEPTION_FLT_DIVIDE_BY_ZERO";
+    case EXCEPTION_FLT_INEXACT_RESULT:       return "EXCEPTION_FLT_INEXACT_RESULT";
+    case EXCEPTION_FLT_INVALID_OPERATION:    return "EXCEPTION_FLT_INVALID_OPERATION";
+    case EXCEPTION_FLT_OVERFLOW:             return "EXCEPTION_FLT_OVERFLOW";
+    case EXCEPTION_FLT_STACK_CHECK:          return "EXCEPTION_FLT_STACK_CHECK";
+    case EXCEPTION_FLT_UNDERFLOW:            return "EXCEPTION_FLT_UNDERFLOW";
+    case EXCEPTION_ILLEGAL_INSTRUCTION:      return "EXCEPTION_ILLEGAL_INSTRUCTION";
+    case EXCEPTION_IN_PAGE_ERROR:            return "EXCEPTION_IN_PAGE_ERROR";
+    case EXCEPTION_INT_DIVIDE_BY_ZERO:       return "EXCEPTION_INT_DIVIDE_BY_ZERO";
+    case EXCEPTION_INT_OVERFLOW:             return "EXCEPTION_INT_OVERFLOW";
+    case EXCEPTION_INVALID_DISPOSITION:      return "EXCEPTION_INVALID_DISPOSITION";
+    case EXCEPTION_NONCONTINUABLE_EXCEPTION: return "EXCEPTION_NONCONTINUABLE_EXCEPTION";
+    case EXCEPTION_PRIV_INSTRUCTION:         return "EXCEPTION_PRIV_INSTRUCTION";
+    case EXCEPTION_STACK_OVERFLOW:           return "EXCEPTION_STACK_OVERFLOW";
+    default:                                 return "UNKNOWN_EXCEPTION";
+    }
+}
+
+void formatAddressWithModule(const void *address, char *out, size_t outSize)
+{
+    HMODULE module = nullptr;
+    if (address && GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            static_cast<LPCWSTR>(address), &module) && module) {
+        wchar_t path[MAX_PATH] = {};
+        const DWORD length = GetModuleFileNameW(module, path, MAX_PATH);
+        if (length > 0 && length < MAX_PATH) {
+            const wchar_t *base = path;
+            for (const wchar_t *p = path; *p; ++p) {
+                if (*p == L'\\' || *p == L'/') {
+                    base = p + 1;
+                }
+            }
+            char name[MAX_PATH] = {};
+            const int converted = WideCharToMultiByte(CP_UTF8, 0, base, -1, name, MAX_PATH, nullptr, nullptr);
+            const auto offset = reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(module);
+            if (converted > 0) {
+                std::snprintf(out, outSize, "0x%p (%s+0x%llx)",
+                              address, name, static_cast<unsigned long long>(offset));
+                return;
+            }
+        }
+    }
+    std::snprintf(out, outSize, "0x%p", address);
+}
+
+void writeWindowsBacktrace(DWORD skipFrames)
+{
+    void *frames[32] = {};
+    const USHORT captured = CaptureStackBackTrace(skipFrames, 32, frames, nullptr);
+    if (captured == 0) {
+        return;
+    }
+    writeRawCString("Stack backtrace:\n");
+    for (USHORT i = 0; i < captured; ++i) {
+        char location[320] = {};
+        formatAddressWithModule(frames[i], location, sizeof(location));
+        char line[384] = {};
+        const int written = std::snprintf(line, sizeof(line), "  #%02u %s\n",
+                                          static_cast<unsigned>(i), location);
+        if (written > 0) {
+            writeRaw(line, static_cast<size_t>(written));
+        }
+    }
+}
+
+LONG WINAPI unhandledExceptionFilter(EXCEPTION_POINTERS *info)
+{
+    if (s_crashLogged.test_and_set()) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    writeRawCString("\n================ SWIFTIFY CRASH REPORT ================\n");
+    if (info && info->ExceptionRecord) {
+        const EXCEPTION_RECORD *rec = info->ExceptionRecord;
+        char buf[512] = {};
+        int written = std::snprintf(buf, sizeof(buf), "Exception: 0x%08lX (%s)\n",
+                                    static_cast<unsigned long>(rec->ExceptionCode),
+                                    exceptionName(rec->ExceptionCode));
+        if (written > 0) {
+            writeRaw(buf, static_cast<size_t>(written));
+        }
+
+        char location[320] = {};
+        formatAddressWithModule(rec->ExceptionAddress, location, sizeof(location));
+        written = std::snprintf(buf, sizeof(buf), "Fault address: %s\n", location);
+        if (written > 0) {
+            writeRaw(buf, static_cast<size_t>(written));
+        }
+
+        if ((rec->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || rec->ExceptionCode == EXCEPTION_IN_PAGE_ERROR)
+            && rec->NumberParameters >= 2) {
+            const char *op = "access";
+            if (rec->ExceptionInformation[0] == 0) op = "read";
+            else if (rec->ExceptionInformation[0] == 1) op = "write";
+            else if (rec->ExceptionInformation[0] == 8) op = "DEP execute";
+            written = std::snprintf(buf, sizeof(buf), "Access violation: %s at 0x%llX\n",
+                                    op, static_cast<unsigned long long>(rec->ExceptionInformation[1]));
+            if (written > 0) {
+                writeRaw(buf, static_cast<size_t>(written));
+            }
+        }
+    }
+    writeWindowsBacktrace(1);
+    writeRawCString("=======================================================\n");
+    flushRawOutputs();
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
+void terminateHandler()
+{
+    if (!s_crashLogged.test_and_set()) {
+        writeRawCString("\n================ SWIFTIFY CRASH REPORT ================\n");
+        writeRawCString("Unhandled C++ exception (std::terminate)\n");
+        if (const std::exception_ptr current = std::current_exception()) {
+            try {
+                std::rethrow_exception(current);
+            } catch (const std::exception &e) {
+                writeRawCString("what(): ");
+                writeRawCString(e.what());
+                writeRawCString("\n");
+            } catch (...) {
+                writeRawCString("Unknown non-std::exception type\n");
+            }
+        }
+#ifdef Q_OS_WIN
+        writeWindowsBacktrace(1);
+#endif
+        writeRawCString("=======================================================\n");
+        flushRawOutputs();
+    }
+    std::abort();
+}
+
+void abortSignalHandler(int)
+{
+    if (!s_crashLogged.test_and_set()) {
+        writeRawCString("\n================ SWIFTIFY CRASH REPORT ================\n");
+        writeRawCString("Process aborted (SIGABRT)\n");
+#ifdef Q_OS_WIN
+        writeWindowsBacktrace(1);
+#endif
+        writeRawCString("=======================================================\n");
+        flushRawOutputs();
+    }
+    std::signal(SIGABRT, SIG_DFL);
+    std::raise(SIGABRT);
+}
+
+void installCrashHandlers()
+{
+    std::set_terminate(terminateHandler);
+    std::signal(SIGABRT, abortSignalHandler);
+#ifdef Q_OS_WIN
+    SetUnhandledExceptionFilter(unhandledExceptionFilter);
+#endif
+}
 
 void messageHandler(QtMsgType type, const QMessageLogContext &context, const QString &message)
 {
@@ -106,16 +321,43 @@ void applyEnvironmentVariables()
 #endif
 }
 
-void setupLogging()
+bool isTruthyEnvValue(const QByteArray &value)
 {
+    const QByteArray normalized = value.trimmed().toLower();
+    if (normalized.isEmpty()) {
+        return false;
+    }
+    return normalized != "0" && normalized != "false" && normalized != "no" && normalized != "off";
+}
+
+bool hasLogArgument(int argc, const char *const *argv)
+{
+    if (!argv || argc <= 1) {
+        return false;
+    }
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] && std::strcmp(argv[i], "--log") == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void setupLogging(int argc, char *argv[])
+{
+    const bool fromCli = hasLogArgument(argc, argv);
+    const bool fromEnv = qEnvironmentVariableIsSet("SWIFTIFY_LOG")
+        && isTruthyEnvValue(qgetenv("SWIFTIFY_LOG"));
     QSettings store(QSettings::IniFormat, QSettings::UserScope,
                     QStringLiteral("Swiftify"), QStringLiteral("Swiftify"));
-    const bool enabled = store.value(QStringLiteral("loggingEnabled"), false).toBool()
-        || qEnvironmentVariableIsSet("SWIFTIFY_LOG");
+    const bool fromSettings = store.value(QStringLiteral("loggingEnabled"), false).toBool();
 
-    if (!enabled) {
+    if (!fromCli && !fromEnv && !fromSettings) {
         return;
     }
+
+    const char *trigger = fromCli ? "command-line (--log)"
+        : (fromEnv ? "environment (SWIFTIFY_LOG)" : "settings");
 
     applyEnvironmentVariables();
 
@@ -207,28 +449,51 @@ void setupLogging()
 #endif
 
     qInstallMessageHandler(messageHandler);
+    installCrashHandlers();
     s_active = true;
 
-    fprintf(stderr, "============================================================\n");
-    fprintf(stderr, "Swiftify %s logging started at %s\n",
-            SWIFTIFY_VERSION,
-            QDateTime::currentDateTime().toString(Qt::ISODate).toUtf8().constData());
+    const char *osName =
 #if defined(Q_OS_WIN)
-    fprintf(stderr, "Operating System: Windows\n");
+        "Windows";
 #elif defined(Q_OS_MACOS)
-    fprintf(stderr, "Operating System: macOS\n");
+        "macOS";
 #elif defined(Q_OS_LINUX)
-    fprintf(stderr, "Operating System: Linux\n");
+        "Linux";
 #else
-    fprintf(stderr, "Operating System: Unknown\n");
+        "Unknown";
 #endif
-    fprintf(stderr, "Log file: %s\n", logFile.toUtf8().constData());
-    fprintf(stderr, "Log directory: %s\n", logDir.toUtf8().constData());
-    fprintf(stderr, "Qt Version: %s\n", qVersion());
-    fprintf(stderr, "QT_LOGGING_RULES: %s\n", qgetenv("QT_LOGGING_RULES").constData());
-    fprintf(stderr, "RUST_LOG: %s\n", qgetenv("RUST_LOG").constData());
-    fprintf(stderr, "============================================================\n\n");
+
+    const QByteArray banner = QStringLiteral(
+        "============================================================\n"
+        "Swiftify %1 logging started at %2\n"
+        "Operating System: %3\n"
+        "Trigger: %4\n"
+        "Log file: %5\n"
+        "Log directory: %6\n"
+        "Qt Version: %7\n"
+        "QT_LOGGING_RULES: %8\n"
+        "RUST_LOG: %9\n"
+        "============================================================\n\n")
+        .arg(QStringLiteral(SWIFTIFY_VERSION),
+             QDateTime::currentDateTime().toString(Qt::ISODate),
+             QString::fromLatin1(osName),
+             QString::fromLatin1(trigger),
+             logFile,
+             logDir,
+             QString::fromLatin1(qVersion()),
+             QString::fromUtf8(qgetenv("QT_LOGGING_RULES")),
+             QString::fromUtf8(qgetenv("RUST_LOG")))
+        .toUtf8();
+
+    fwrite(banner.constData(), 1, banner.size(), stderr);
     fflush(stderr);
+    if (s_consoleFd >= 0) {
+#ifdef Q_OS_WIN
+        _write(s_consoleFd, banner.constData(), static_cast<unsigned int>(banner.size()));
+#else
+        [[maybe_unused]] const ssize_t written = ::write(s_consoleFd, banner.constData(), banner.size());
+#endif
+    }
 }
 
 bool isActive()

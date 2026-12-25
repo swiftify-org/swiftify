@@ -169,6 +169,8 @@ grab the `windows-x86_64.zip` from the latest release. it brings everything it n
 
 to update, quit the running copy through its tray menu, then copy the new folder's contents over the old one
 
+if swiftify crashes or you need logs without opening settings, double-click `swiftify-with-logs.bat` in the extracted folder (or run `bin\swiftify.exe --log`). logs are written to `%LOCALAPPDATA%\Swiftify\logs\swiftify.log` and the script can open that folder for you when swiftify exits
+
 </details>
 
 u can also get every build from [shredos.dev](https://shredos.dev/#download)
@@ -247,6 +249,7 @@ that's already running, so these work great as keybinds
 | `--next`       | next song                 |
 | `--previous`   | previous song             |
 | `--stats`      | open the stats page       |
+| `--log`        | enable logging for this launch (writes to `swiftify.log`) |
 
 on hyprland for example
 
@@ -417,6 +420,28 @@ font downloads are hash-checked on every configure. on Windows, a failed CMake
 download is retried with `curl.exe` using the system certificate store.
 
 </details>
+
+### extra build features
+
+some features pull in heavier dependencies and are off by default to keep normal builds light. pass `-D<OPTION>=ON` to `cmake` to enable them (or set them as environment variables with the Arch `PKGBUILD`).
+
+| option | default | extra dependencies | what it does |
+|--------|---------|--------------------|--------------|
+| `SWIFTIFY_LOCAL_VIDEO` | `OFF` | Qt Multimedia (`qt6-multimedia`, `qtmultimedia` on macOS/Windows) | play local video files (`.mp4`, `.mkv`, `.webm`, etc.) in the immersive player, audio-only everywhere else |
+
+for example, with cmake
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DSWIFTIFY_LOCAL_VIDEO=ON
+cmake --build build
+```
+
+or with the arch `PKGBUILD`
+
+```sh
+cd packaging/arch
+SWIFTIFY_LOCAL_VIDEO=ON makepkg -si
+```
 
 ## authors
 

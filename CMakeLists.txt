@@ -545,6 +545,9 @@ if(NOT APPLE)
     install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/swiftify)
     install(FILES ${SWIFTIFY_THIRD_PARTY_LICENSES} DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/swiftify)
 endif()
+if(WIN32)
+    install(FILES tools/swiftify-with-logs.bat DESTINATION .)
+endif()
 if(NOT APPLE AND NOT WIN32)
     # the desktop entry's name is the wayland app id (see main.cpp), which is
     # how hyprland and the tray match the window to its icon
