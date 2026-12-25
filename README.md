@@ -169,6 +169,8 @@ grab the `windows-x86_64.zip` from the latest release. it brings everything it n
 
 to update, quit the running copy through its tray menu, then copy the new folder's contents over the old one
 
+if swiftify crashes or you need logs without opening settings, double-click `swiftify-with-logs.bat` in the extracted folder (or run `bin\swiftify.exe --log`). logs are written to `%LOCALAPPDATA%\Swiftify\logs\swiftify.log` and the script can open that folder for you when swiftify exits
+
 </details>
 
 u can also get every build from [shredos.dev](https://shredos.dev/#download)
@@ -247,6 +249,7 @@ that's already running, so these work great as keybinds
 | `--next`       | next song                 |
 | `--previous`   | previous song             |
 | `--stats`      | open the stats page       |
+| `--log`        | enable logging for this launch (writes to `swiftify.log`) |
 
 on hyprland for example
 

@@ -31,6 +31,7 @@ function(swiftify_test name)
 endfunction()
 
 swiftify_test(tst_settings)
+swiftify_test(tst_logging)
 swiftify_test(tst_discord FakeCore.h)
 swiftify_test(tst_translations)
 swiftify_test(tst_theme)

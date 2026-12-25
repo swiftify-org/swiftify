@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <QByteArray>
 #include <QString>
 
 namespace swiftify::logging {
@@ -30,10 +31,16 @@ namespace swiftify::logging {
 /// - QT_ASSUME_STDERR_HAS_CONSOLE = 1 (on Windows)
 void applyEnvironmentVariables();
 
-/// checks if logging is requested (via settings or SWIFTIFY_LOG), sets the OS
-/// variables, rotates old logs, redirects stderr/stdout to swiftify.log in the
-/// log directory, and installs the formatted message handler.
-void setupLogging();
+/// whether a SWIFTIFY_LOG value requests logging (non-empty and not 0/false/no/off)
+bool isTruthyEnvValue(const QByteArray &value);
+
+/// whether the command-line arguments request logging (--log)
+bool hasLogArgument(int argc, const char *const *argv);
+
+/// checks if logging is requested (via --log, SWIFTIFY_LOG, or settings), sets
+/// the OS variables, rotates old logs, redirects stderr/stdout to swiftify.log
+/// in the log directory, installs the formatted message handler and crash hooks.
+void setupLogging(int argc = 0, char *argv[] = nullptr);
 
 /// whether logging is active for the current process session
 bool isActive();

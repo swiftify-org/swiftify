@@ -255,7 +255,7 @@ int main(int argc, char *argv[])
 #ifdef Q_OS_WIN
     WindowsIntegration::initializeProcess();
 #endif
-    logging::setupLogging();
+    logging::setupLogging(argc, argv);
 #ifdef Q_OS_LINUX
     setupAudioEnvironment();
 #endif
@@ -283,6 +283,10 @@ int main(int argc, char *argv[])
 
     SingleInstance instance;
     if (instance.forwardToRunningInstance(QCoreApplication::arguments())) {
+        if (logging::isActive()) {
+            qWarning("Another Swiftify instance is already running; forwarded command and exiting. "
+                     "Quit the running instance (check the system tray) to start a fresh logged session.");
+        }
         return EXIT_SUCCESS;
     }
 #ifdef Q_OS_MACOS

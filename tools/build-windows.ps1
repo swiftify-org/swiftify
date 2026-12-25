@@ -281,6 +281,9 @@ function Invoke-WindowsBuild {
                 throw "$license was not installed."
             }
         }
+        if (-not (Test-Path -LiteralPath (Join-Path $InstallPrefix 'swiftify-with-logs.bat') -PathType Leaf)) {
+            throw 'The Windows logging launcher was not installed.'
+        }
         $installBin = Join-Path $InstallPrefix 'bin'
         $executable = Join-Path $installBin 'swiftify.exe'
         Invoke-Native $deployQt @('--release', '--force', '--compiler-runtime', '--qmldir', (Join-Path $sourceRoot 'qml'), $executable) | Out-Host

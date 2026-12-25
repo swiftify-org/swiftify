@@ -291,6 +291,7 @@ for license in material-color-utilities.LICENSE rounded-polygon-qmljs.LICENSE ma
     rust-crates.LICENSE qt.LICENSE qt.NOTICE qtkeychain.LICENSE qcoro.LICENSE; do
     [[ -f "$STAGE/share/licenses/swiftify/$license" ]] || fail "$license is missing"
 done
+[[ -f "$STAGE/swiftify-with-logs.bat" ]] || fail "swiftify-with-logs.bat is missing"
 
 cat > "$BIN/qt.conf" <<'EOF'
 [Paths]
