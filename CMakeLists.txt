@@ -19,7 +19,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(Swiftify
-    VERSION 0.26.14
+    VERSION 0.27.0
     DESCRIPTION "A native Spotify client"
     LANGUAGES C CXX)
 
