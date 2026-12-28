@@ -1,4 +1,4 @@
-# prebuilt windows and linux x86_64 builds and a macos arm64 dmg. a v tag
+# prebuilt windows and linux x86_64 builds (and a macos arm64 dmg; currently paused). a v tag
 # (v0.10.0) builds all three and puts them on a draft release to publish by
 # hand. it also runs from the actions tab, and on pull requests that change how
 # the builds are made

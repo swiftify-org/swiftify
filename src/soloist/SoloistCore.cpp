@@ -348,6 +348,16 @@ void SoloistCore::startDaemon()
 #ifdef SWIFTIFY_DESKTOP_INTEGRATION
     if (m_routed) {
         arguments << QStringLiteral("--pipewire-device") << SoloistAudioRoute::sinkName();
+        // mark soloist's leg as internal so screen-share capturers that grab
+        // every Stream/Output/Audio node don't pick up both soloist and
+        // swiftify, and mixers don't move soloist off its sink onto speakers
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        if (!env.contains(QStringLiteral("PIPEWIRE_PROPS"))) {
+            env.insert(QStringLiteral("PIPEWIRE_PROPS"),
+                       QStringLiteral("{ media.class=\"Stream/Output/Audio/Internal\" "
+                                      "node.dont-move=true node.dont-fallback=true }"));
+        }
+        m_process.setProcessEnvironment(env);
     }
 #endif
     qCInfo(lcSoloist).noquote() << "Starting" << m_config.program;
