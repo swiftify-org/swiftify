@@ -55,7 +55,7 @@
 #include <windows.h>
 #endif
 
-Q_LOGGING_CATEGORY(lcSoloist, "swiftify.soloist")
+Q_LOGGING_CATEGORY(lcSoloist, "swiftify.soloist", QtInfoMsg)
 
 namespace swiftify {
 
@@ -134,8 +134,10 @@ SoloistCore::SoloistCore(PlaybackCore *fallback, SoloistConfig config, QObject *
 #endif
     connect(&m_process, &QProcess::readyRead, this, [this] {
         const QString output = QString::fromUtf8(m_process.readAll());
-        for (const QStringView line : QStringView(output).split(u'\n', Qt::SkipEmptyParts)) {
-            qCDebug(lcSoloist).noquote() << line;
+        if (lcSoloist().isDebugEnabled()) {
+            for (const QStringView line : QStringView(output).split(u'\n', Qt::SkipEmptyParts)) {
+                qCDebug(lcSoloist).noquote() << line;
+            }
         }
         m_processOutput = (m_processOutput + output).right(kOutputTail);
     });

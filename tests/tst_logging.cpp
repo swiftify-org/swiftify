@@ -19,7 +19,13 @@
 #include "app/Logging.h"
 #include "system/SingleInstance.h"
 
+#include <QLoggingCategory>
+#include <QScopeGuard>
 #include <QTest>
+
+#ifdef SWIFTIFY_HAS_SOLOIST
+Q_DECLARE_LOGGING_CATEGORY(lcSoloist)
+#endif
 
 using namespace swiftify;
 
@@ -84,6 +90,32 @@ private slots:
         QCOMPARE(SingleInstance::commandFrom({QStringLiteral("swiftify"), QStringLiteral("--play-pause"), QStringLiteral("--log")}),
                  QStringLiteral("play-pause"));
     }
+
+#ifdef SWIFTIFY_HAS_SOLOIST
+    void soloistDebugMutedByDefaultAndEnabledByLoggingRules()
+    {
+        const bool hadRules = qEnvironmentVariableIsSet("QT_LOGGING_RULES");
+        const QByteArray previousRules = qgetenv("QT_LOGGING_RULES");
+        const auto restore = qScopeGuard([&] {
+            if (hadRules) {
+                qputenv("QT_LOGGING_RULES", previousRules);
+            } else {
+                qunsetenv("QT_LOGGING_RULES");
+            }
+            QLoggingCategory::setFilterRules({});
+        });
+
+        // Without QT_LOGGING_RULES / --log, Soloist debug output stays muted so
+        // daemon stdout/stderr doesn't spam journalctl.
+        QVERIFY(!lcSoloist().isDebugEnabled());
+        QVERIFY(lcSoloist().isInfoEnabled());
+
+        qunsetenv("QT_LOGGING_RULES");
+        logging::applyEnvironmentVariables();
+        QLoggingCategory::setFilterRules(QString::fromUtf8(qgetenv("QT_LOGGING_RULES")));
+        QVERIFY(lcSoloist().isDebugEnabled());
+    }
+#endif
 };
 
 QTEST_GUILESS_MAIN(LoggingTest)

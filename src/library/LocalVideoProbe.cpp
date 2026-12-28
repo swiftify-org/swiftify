@@ -46,7 +46,7 @@ namespace swiftify::localvideo {
 
 namespace {
 
-Q_LOGGING_CATEGORY(lcVideoProbe, "swiftify.local.video")
+Q_LOGGING_CATEGORY(lcVideoProbe, "swiftify.local.video", QtInfoMsg)
 
 constexpr int kLoadTimeoutMs = 8'000;
 constexpr int kThumbnailTimeoutMs = 3'000;
