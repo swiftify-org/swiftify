@@ -62,6 +62,7 @@ class LocalLibrary : public QObject {
     Q_PROPERTY(swiftify::PlaylistListModel *playlists READ playlists CONSTANT FINAL)
     /// tracks are being copied into a playlist
     Q_PROPERTY(bool copying READ isCopying NOTIFY copyingChanged FINAL)
+    Q_PROPERTY(int filesRevision READ filesRevision NOTIFY playlistsChanged FINAL)
 
 public:
     /// `storageDirectory` holds what the tags said and the covers taken out
@@ -84,6 +85,9 @@ public:
     bool isCopying() const { return m_copying > 0; }
     /// every song of one's own: the folders added, and the playlists' copies
     QList<Song> allSongs() const;
+
+    int filesRevision() const { return m_filesRevision; }
+    Q_INVOKABLE int filesIn(const QString &spotifyId) const { return int(m_placedFiles.value(spotifyId).size()); }
 
     /// a playlist made here; invalid if there is none by that id
     Playlist playlist(const QString &id) const;
@@ -109,6 +113,8 @@ public:
     /// puts the files it shows in this order, and any it no longer finds
     /// after them
     void reorder(const QString &id, const QStringList &uris);
+    QList<Song> withFiles(const QString &spotifyId, const QList<Song> &songs) const;
+    void placeFiles(const QString &spotifyId, const QList<Song> &songs);
 
     /// what a local song's tags say, as written in the file: title, artist,
     /// album, albumArtist, genre, date, trackNumber, discNumber and
@@ -166,6 +172,13 @@ private:
         QString cover;
         QStringList uris;
     };
+    struct PlacedFile {
+        QString uri;
+        QString after;
+        int at = -1;
+
+        bool operator==(const PlacedFile &) const = default;
+    };
     /// the file a copy was taken from, as it was then: the same file added
     /// again is not copied again
     struct Origin {
@@ -207,6 +220,8 @@ private:
     void adoptOutsideTracks();
     /// lets go of copies no playlist holds
     void collectCopies();
+    QStringList heldUris() const;
+    bool takesFiles(const QString &id) const;
     /// at launch, before anything is copied: folders in the store nobody knows
     void sweepStore();
     void setCopying(int delta);
@@ -254,6 +269,8 @@ private:
     QList<std::pair<QString, QStringList>> m_keepQueue;
     bool m_keeping = false;
     QList<StoredPlaylist> m_storedPlaylists;
+    QHash<QString, QList<PlacedFile>> m_placedFiles;
+    int m_filesRevision = 0;
     PlaylistListModel *m_playlists;
     /// a search started after another one makes that one's result stale
     quint64 m_scanGeneration = 0;

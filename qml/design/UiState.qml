@@ -141,6 +141,8 @@ QtObject {
     signal editLocalTrackRequested(song song)
     signal editPlaylistRequested()
     signal deletePlaylistRequested(playlist playlist)
+    signal playlistMenuRequested(playlist playlist)
+    signal addSongsRequested()
     signal settingsRequested()
 
     function showCatchphrase(message: string) {
@@ -157,15 +159,30 @@ QtObject {
         }
     }
 
+    function beginAddSongs() {
+        if (Session.libraryNeedsAuthorizationUpgrade) {
+            Session.beginLibraryLogin()
+        } else {
+            addSongsRequested()
+        }
+    }
+
+    property bool opensLyricsFullscreen: false
+
+    function openFullscreenLyrics() {
+        opensLyricsFullscreen = true
+        immersiveOpen = true
+    }
+
     /// leaving the immersive player first, as going to an album or artist does
     function goToAlbum(song: song) {
         immersiveOpen = false
         Library.goToAlbum(song)
     }
 
-    function goToArtist(song: song) {
+    function goToArtist(song: song, index: int) {
         immersiveOpen = false
-        Library.goToArtist(song)
+        Library.goToArtist(song, index)
     }
 
     /// connecting for the first time (SetupView) is under way: it shows

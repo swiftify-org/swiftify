@@ -355,7 +355,7 @@ private slots:
     {
         QTest::addColumn<QByteArray>("unreadable");
         QTest::newRow("corrupt") << QByteArray("{\"version\": 1, \"playlists\": [");
-        QTest::newRow("newer") << QJsonDocument(QJsonObject {{QStringLiteral("version"), 2},
+        QTest::newRow("newer") << QJsonDocument(QJsonObject {{QStringLiteral("version"), 3},
                                                              {QStringLiteral("playlists"), QJsonArray {}}})
                                       .toJson();
     }
@@ -504,6 +504,71 @@ private slots:
         QCOMPARE(store.page(), LibraryStore::Page::LocalFiles);
         QCOMPARE(store.pinnedPlaylists()->count(), 0);
         QCOMPARE(library.playlists()->count(), 0);
+    }
+
+    void aSpotifyPlaylistHoldsFilesInTheirPlaces()
+    {
+        QTemporaryDir music;
+        QTemporaryDir storage;
+        Settings settings(storage.filePath(QStringLiteral("swiftify.conf")));
+        const QString id = QStringLiteral("37i9dQZF1DXcBWIGoYBM5M");
+        const auto spotifys = [](const QStringList &names) {
+            QList<Song> songs;
+            for (const QString &name : names) {
+                Song song;
+                song.name = name;
+                song.uri = QStringLiteral("spotify:track:") + name;
+                songs.append(song);
+            }
+            return songs;
+        };
+        const auto shown = [&](const LocalLibrary &library, const QStringList &names) {
+            return namesOf(library.withFiles(id, spotifys(names))).join(u' ');
+        };
+        QString copy;
+        {
+            LocalLibrary library(&settings, nullptr, storage.path());
+            const QStringList uris = addThreeSongs(library, music);
+            QCOMPARE(uris.size(), 3);
+            QSignalSpy added(&library, &LocalLibrary::tracksAdded);
+            QCOMPARE(library.addSongs(id, {songWithUri(library, uris[0]), songWithUri(library, uris[1])}), 2);
+            QVERIFY(added.wait(5000));
+            QCOMPARE(added.first().at(1).toInt(), 2);
+            QCOMPARE(library.filesIn(id), 2);
+            QCOMPARE(library.playlists()->count(), 0);
+
+            QCOMPARE(shown(library, {"a", "b", "c"}), QStringLiteral("a b c Avalon Bluebird"));
+            QList<Song> mixed = library.withFiles(id, spotifys({"a", "b", "c"}));
+            mixed.move(3, 0);
+            mixed.move(4, 2);
+            library.placeFiles(id, mixed);
+            QCOMPARE(namesOf(mixed).join(u' '), QStringLiteral("Avalon a Bluebird b c"));
+            QCOMPARE(shown(library, {"a", "b", "c"}), QStringLiteral("Avalon a Bluebird b c"));
+            QCOMPARE(namesOf(library.withFiles(id, mixed)).join(u' '), QStringLiteral("Avalon a Bluebird b c"));
+
+            QCOMPARE(shown(library, {"x", "y", "a", "b", "c"}), QStringLiteral("Avalon x y a Bluebird b c"));
+            QCOMPARE(shown(library, {"c", "b", "a"}), QStringLiteral("Avalon c b a Bluebird"));
+            QCOMPARE(shown(library, {"b", "c"}), QStringLiteral("Avalon b Bluebird c"));
+            QCOMPARE(shown(library, {}), QStringLiteral("Avalon Bluebird"));
+            QCOMPARE(shown(library, {"a", "b", "c", "a"}), QStringLiteral("Avalon a Bluebird b c a"));
+            copy = library.withFiles(id, {}).value(0).localPath();
+            QVERIFY(copy.startsWith(storage.path()) || copy.startsWith(QDir(storage.path()).canonicalPath()));
+        }
+
+        QFile list(storage.filePath(QStringLiteral("local-playlists.json")));
+        QVERIFY(list.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(list.readAll()).object().value(QStringLiteral("version")).toInt(), 2);
+        list.close();
+        LocalLibrary library(&settings, nullptr, storage.path());
+        QTRY_COMPARE(shown(library, {"a", "b", "c"}), QStringLiteral("Avalon a Bluebird b c"));
+        QVERIFY(QFileInfo::exists(copy));
+
+        QCOMPARE(library.removeSong(id, QUrl::fromLocalFile(copy).toString()), 1);
+        QVERIFY(!QFileInfo::exists(copy));
+        QCOMPARE(shown(library, {"a", "b", "c"}), QStringLiteral("a Bluebird b c"));
+        QVERIFY(library.deletePlaylist(id));
+        QCOMPARE(library.filesIn(id), 0);
+        QCOMPARE(shown(library, {"a"}), QStringLiteral("a"));
     }
 
     void aSongsTagsAreEditedInItsFile()

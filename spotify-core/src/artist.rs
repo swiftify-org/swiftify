@@ -27,9 +27,8 @@ use librespot::{
     protocol::metadata::{self, TopTracks},
 };
 use protobuf::Message;
-use serde::Serialize;
 
-use crate::playlist::{TrackPayload, track_metadata};
+use crate::playlist::tracks_json;
 
 /// as many as the web api gave
 const TOP_TRACK_COUNT: usize = 10;
@@ -47,13 +46,7 @@ pub async fn artist_top_tracks_json(session: &Session, artist_uri: &str) -> Resu
     let artist = metadata::Artist::parse_from_bytes(&bytes)
         .map_err(|error| format!("the artist could not be read: {error}"))?;
     let uris = top_track_uris(&artist.top_track, &session.country());
-    let found = track_metadata(session, &uris).await?;
-    let tracks = uris
-        .iter()
-        .filter_map(|uri| found.get(uri).cloned())
-        .collect();
-    serde_json::to_string(&TopTracksPayload { tracks })
-        .map_err(|error| format!("failed to encode the top songs: {error}"))
+    tracks_json(session, &uris).await
 }
 
 /// the list for the account's country, else the one for everywhere, else the
@@ -72,11 +65,6 @@ fn top_track_uris(lists: &[TopTracks], country: &str) -> Vec<String> {
         .filter_map(|track| SpotifyUri::try_from(track).ok()?.to_uri().ok())
         .take(TOP_TRACK_COUNT)
         .collect()
-}
-
-#[derive(Serialize)]
-struct TopTracksPayload {
-    tracks: Vec<TrackPayload>,
 }
 
 #[cfg(test)]

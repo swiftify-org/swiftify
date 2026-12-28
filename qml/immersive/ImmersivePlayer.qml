@@ -48,6 +48,31 @@ FocusScope {
     /// snapping; resizing the window still snaps
     property bool layoutMoving: false
 
+    property bool lyricsFullscreen: false
+    property bool lyricsTookScreen: false
+    readonly property bool lyricsFill: lyricsFullscreen && panel === "lyrics"
+
+    function setLyricsFullscreen(enable: bool) {
+        if (lyricsFullscreen === enable || (enable && !lyricsAvailable)) {
+            return
+        }
+        lyricsFullscreen = enable
+        if (panel === "lyrics") {
+            swap.stop()
+            panelShift = 0
+            panelOpacity = 0
+            enterPanel.restart()
+        } else if (enable) {
+            swapPanel("lyrics", true)
+        }
+        if (enable) {
+            lyricsTookScreen = !distractionFree
+            setDistractionFree(true)
+        } else if (lyricsTookScreen) {
+            setDistractionFree(false)
+        }
+    }
+
     /// distraction-free fullscreen mode: hides controls after 5 seconds of mouse inactivity
     property bool distractionFree: false
     property bool controlsHidden: false
@@ -137,6 +162,7 @@ FocusScope {
             controlsOpacity = 1
             inactivityTimer.restart()
         } else {
+            lyricsTookScreen = false
             inactivityTimer.stop()
             controlsHidden = false
             hideControlsAnimation.stop()
@@ -160,7 +186,7 @@ FocusScope {
 
     readonly property bool showsVideo: Player.localVideoSupported && Player.hasSong && Player.currentSong.isVideo
     readonly property bool usesPanelLayout: panel.length > 0
-    readonly property bool showsSpectrum: !showsVideo && Settings.visualizersEnabled && Settings.immersiveVisualizer && !Settings.circularVisualizer
+    readonly property bool showsSpectrum: !showsVideo && !lyricsFill && Settings.visualizersEnabled && Settings.immersiveVisualizer && !Settings.circularVisualizer
     readonly property bool effectiveUsesPanelLayout: distractionFree && controlsHidden ? panelRetainedInDistractionFree : usesPanelLayout
 
     readonly property real metadataWidth: Math.max(300, Math.min(400, width * 0.32))
@@ -168,16 +194,18 @@ FocusScope {
     readonly property real rowSpace: showsVideo ? (width - 2 * horizontalPadding)
                                                 : Math.min(1250, width - 2 * horizontalPadding)
     readonly property real gap: Math.max(32, Math.min(72, width * 0.055))
-    readonly property bool sideBySide: effectiveUsesPanelLayout && rowSpace >= 900
+    readonly property bool sideBySide: effectiveUsesPanelLayout && !lyricsFill && rowSpace >= 900
     readonly property bool panelOnly: effectiveUsesPanelLayout && !sideBySide
     readonly property real panelWidth: sideBySide
         ? (showsVideo ? Math.min(440, (rowSpace - gap) * 0.36) : Math.min(540, (rowSpace - gap) / 2))
-        : rowSpace
+        : (lyricsFill ? Math.min(1400, width - 2 * horizontalPadding) : rowSpace)
     readonly property real nowPlayingWidth: sideBySide
         ? (showsVideo ? Math.max(360, rowSpace - gap - panelWidth) : Math.min(500, rowSpace - gap - panelWidth))
         : (showsVideo ? Math.min(1180, rowSpace * 0.9) : Math.min(620, rowSpace))
     readonly property real rowWidth: sideBySide ? nowPlayingWidth + gap + panelWidth : nowPlayingWidth
-    readonly property real panelHeight: Math.min(520, immersiveLayout.contentHeight)
+    readonly property real lyricsBarSpace: lyricsFill ? lyricsBar.height + 16 : 0
+    readonly property real panelHeight: lyricsFill ? Math.max(0, immersiveLayout.contentHeight - lyricsBarSpace)
+                                                   : Math.min(520, immersiveLayout.contentHeight)
     // where the panel stands when shown, worked out from the panel layout
     // whether or not it is in use, so a panel sliding away keeps its track
     readonly property real panelX: sideBySide ? (width - rowWidth) / 2 + nowPlayingWidth + gap
@@ -304,6 +332,10 @@ FocusScope {
         panel = resolvedPanel(Settings.immersivePlayerPanel)
         shownPanel = panel
         forceActiveFocus()
+        if (UiState.opensLyricsFullscreen) {
+            UiState.opensLyricsFullscreen = false
+            Qt.callLater(root.setLyricsFullscreen, true)
+        }
     }
 
     Keys.onPressed: (event) => {
@@ -313,7 +345,9 @@ FocusScope {
             Player.togglePlayback()
             break
         case Qt.Key_Escape:
-            if (root.distractionFree) {
+            if (root.lyricsFill) {
+                root.setLyricsFullscreen(false)
+            } else if (root.distractionFree) {
                 root.setDistractionFree(false)
             } else {
                 root.closeRequested()
@@ -468,6 +502,26 @@ FocusScope {
             onClicked: root.toggleDistractionFree()
         }
 
+        IconButton {
+            objectName: "immersiveLyricsFullscreenButton"
+            anchors.left: immersiveDistractionFree.right
+            anchors.leftMargin: 8
+            y: immersiveClose.y
+            visible: root.panel === "lyrics"
+            scheme: root.scheme
+            symbol: root.lyricsFill ? "close_fullscreen" : "open_in_full"
+            size: 34
+            iconSize: 18
+            iconColor: "white"
+            colBackground: root.lyricsFill ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.12)
+            colBackgroundHover: Qt.rgba(1, 1, 1, 0.2)
+            colRipple: Qt.rgba(1, 1, 1, 0.24)
+            backgroundItem.border.width: 1
+            backgroundItem.border.color: Qt.rgba(1, 1, 1, 0.14)
+            tooltip: root.lyricsFill ? qsTr("Exit Fullscreen Lyrics") : qsTr("Fullscreen Lyrics")
+            onClicked: root.setLyricsFullscreen(!root.lyricsFill)
+        }
+
         SegmentedControl {
             id: switcher
             objectName: "immersiveSwitcher"
@@ -493,6 +547,9 @@ FocusScope {
             onActivated: (index) => {
                 const next = root.panels[index]
                 if (next !== "lyrics" || root.lyricsAvailable) {
+                    if (next !== "lyrics") {
+                        root.lyricsFullscreen = false
+                    }
                     root.swapPanel(next, true)
                 }
             }
@@ -551,6 +608,7 @@ FocusScope {
             width: root.panelWidth
             height: root.panelHeight
             anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: -root.lyricsBarSpace / 2
             opacity: root.panelOpacity * root.panelDistractionFreeOpacity
             active: Player.hasSong && root.shownPanel.length > 0
             sourceComponent: {
@@ -561,6 +619,20 @@ FocusScope {
                 case "audio": return sound
                 default: return null
                 }
+            }
+        }
+
+        Loader {
+            id: lyricsBar
+            objectName: "immersiveLyricsBar"
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            width: Math.min(1100, parent.width - 2 * root.horizontalPadding)
+            active: root.lyricsFill
+            visible: opacity > 0
+            opacity: root.controlsOpacity
+            sourceComponent: ImmersiveLyricsBar {
+                scheme: root.scheme
             }
         }
 
@@ -578,6 +650,7 @@ FocusScope {
         id: lyrics
         ImmersiveLyrics {
             scheme: root.scheme
+            fontSize: root.lyricsFill ? Math.round(Math.max(30, Math.min(64, root.width * 0.034, root.height * 0.06))) : 30
         }
     }
     Component {
@@ -600,7 +673,7 @@ FocusScope {
             contentHeight: soundPanel.implicitHeight + 24
             clip: true
 
-            OverscrollStretch { target: soundScroll }
+            OverscrollBounce { target: soundScroll }
 
             SoundPanel {
                 id: soundPanel

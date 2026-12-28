@@ -25,7 +25,7 @@ import Swiftify
 // or remove from a playlist. one instance per window, anchored to the button
 // that opened it or placed at the pointer on right-click.
 // a file of the person's own is nothing spotify knows: it queues, shows
-// where it is kept, and goes in playlists made on this computer.
+// where it is kept, and goes in any playlist.
 StyledMenu {
     id: root
 
@@ -50,7 +50,7 @@ StyledMenu {
         song = target
         allowsPlaylistRemoval = allowsRemoval
         allowsQueueRemoval = allowsQueueRemove
-        editablePlaylists = target.isLocalFile ? LocalFiles.playlistChoices() : Library.editablePlaylists()
+        editablePlaylists = target.isLocalFile ? LocalFiles.playlistChoices().concat(Library.editablePlaylists()) : Library.editablePlaylists()
         currentAnchor = anchor
         const list = contentItem as ListView
         if (list) {
@@ -118,7 +118,7 @@ StyledMenu {
         height: visible ? implicitHeight : 0
         text: qsTr("Go to Artist")
         symbol: "person"
-        onTriggered: UiState.goToArtist(root.song)
+        onTriggered: UiState.goToArtist(root.song, 0)
     }
     StyledMenuItem {
         visible: !root.local && root.song.shareUrl.length > 0
@@ -163,8 +163,7 @@ StyledMenu {
             onObjectRemoved: (index, object) => addMenu.removeItem(object as StyledMenuItem)
         }
 
-        // spotify's playlists hold spotify's songs, and a file starts a
-        // playlist of files
+        // a file starts a playlist of files
         StyledMenuSeparator {
             visible: root.local && root.editablePlaylists.length > 0
             height: visible ? implicitHeight : 0

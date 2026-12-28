@@ -344,11 +344,21 @@ Item {
                     }
                 }
                 StyledText {
+                    id: artists
+                    objectName: "playerArtists"
                     width: parent.width
                     text: Player.hasSong ? Player.currentSong.artists : qsTr("Choose something to play")
                     elide: Text.ElideRight
                     font.pixelSize: Appearance.fontSize.smaller
                     color: root.scheme.onSurfaceVariant
+
+                    ArtistLinks {
+                        anchors.fill: parent
+                        names: Player.currentSong.artistLinks
+                        font: artists.font
+                        color: artists.color
+                        onChosen: (index) => UiState.goToArtist(Player.currentSong, index)
+                    }
                 }
             }
 

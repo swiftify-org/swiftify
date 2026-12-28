@@ -71,16 +71,29 @@ T.AbstractButton {
                 color: root.current ? root.scheme.primary : root.scheme.onSurface
             }
             StyledText {
+                id: artists
                 width: parent.width
                 text: root.song.artists
                 elide: Text.ElideRight
                 font.pixelSize: Appearance.fontSize.smaller
                 color: root.scheme.onSurfaceVariant
+
+                Loader {
+                    anchors.fill: parent
+                    active: pointer.hovered
+                    sourceComponent: ArtistLinks {
+                        names: root.song.artistLinks
+                        font: artists.font
+                        color: artists.color
+                        onChosen: (index) => UiState.goToArtist(root.song, index)
+                    }
+                }
             }
         }
     }
 
     HoverHandler {
+        id: pointer
         cursorShape: !root.current && root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     }
 

@@ -139,6 +139,32 @@ Playlist playlist(const QJsonObject &object)
     return result;
 }
 
+std::optional<Artist> artist(const QJsonObject &object)
+{
+    const QString id = string(object, "id");
+    const QString uri = string(object, "uri");
+    if (id.isEmpty() || uri.isEmpty()) {
+        return std::nullopt;
+    }
+    return Artist {
+        id,
+        string(object, "name"),
+        preferredArtworkUrl(object.value(QStringLiteral("images")).toArray(), 640),
+        uri,
+    };
+}
+
+static QList<Artist> artistItems(const QJsonArray &artists)
+{
+    QList<Artist> result;
+    for (const QJsonValue &value : artists) {
+        if (const auto parsed = artist(value.toObject())) {
+            result.append(*parsed);
+        }
+    }
+    return result;
+}
+
 std::optional<Album> album(const QJsonObject &object)
 {
     const QString id = string(object, "id");
@@ -154,22 +180,8 @@ std::optional<Album> album(const QJsonObject &object)
     result.releaseDate = string(object, "release_date");
     result.songCount = object.value(QStringLiteral("total_tracks")).toInt();
     result.uri = uri;
+    result.artistItems = artistItems(object.value(QStringLiteral("artists")).toArray());
     return result;
-}
-
-std::optional<Artist> artist(const QJsonObject &object)
-{
-    const QString id = string(object, "id");
-    const QString uri = string(object, "uri");
-    if (id.isEmpty() || uri.isEmpty()) {
-        return std::nullopt;
-    }
-    return Artist {
-        id,
-        string(object, "name"),
-        preferredArtworkUrl(object.value(QStringLiteral("images")).toArray(), 640),
-        uri,
-    };
 }
 
 std::optional<Song> track(const QJsonObject &object, const Album &fallbackAlbum)
@@ -204,11 +216,7 @@ std::optional<Song> track(const QJsonObject &object, const Album &fallbackAlbum)
     song.albumUri = resolvedAlbum.uri;
     // only sent when the request names a market
     song.isPlayable = object.value(QStringLiteral("is_playable")).toBool(true);
-    for (const QJsonValue &value : artistArray) {
-        if (const auto parsed = artist(value.toObject())) {
-            song.artistItems.append(*parsed);
-        }
-    }
+    song.artistItems = artistItems(artistArray);
     return song;
 }
 

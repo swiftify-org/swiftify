@@ -188,6 +188,7 @@ public:
     Q_INVOKABLE void shufflePlay(swiftify::SongListModel *model);
     /// plays the list from its first song with shuffle off
     Q_INVOKABLE void playInOrder(swiftify::SongListModel *model);
+    void playInOrder(const QList<Song> &songs);
     Q_INVOKABLE void playSong(const swiftify::Song &song);
     /// debugging: plays a song whose load never finishes, so the loading
     /// animation of every visualizer can be watched for as long as wanted.
@@ -234,6 +235,7 @@ public:
     void prepareForSleep();
 
 signals:
+    void playbackChosen();
     void currentSongChanged();
     void playingChanged();
     void loadingChanged();

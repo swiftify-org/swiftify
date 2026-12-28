@@ -55,6 +55,7 @@ LocalLibrary *s_instance = nullptr;
 const QString kSourcesKey = QStringLiteral("localMusicSources");
 constexpr int kCacheVersion = 2;
 constexpr int kPlaylistsVersion = 1;
+constexpr int kPlacedFilesVersion = 2;
 const QString kLocalPrefix = QStringLiteral("local:");
 
 /// what the core's decoder plays (spotify-core's local::AUDIO_EXTENSIONS)
@@ -628,7 +629,8 @@ bool LocalLibrary::loadPlaylists()
         return false;
     }
     const QJsonObject root = document.object();
-    if (root.value(QStringLiteral("version")).toInt() != kPlaylistsVersion) {
+    const int version = root.value(QStringLiteral("version")).toInt();
+    if (version != kPlaylistsVersion && version != kPlacedFilesVersion) {
         qCWarning(lcLocal) << "playlists kept in a version this app does not read:" << m_playlistsPath;
         return false;
     }
@@ -646,6 +648,16 @@ bool LocalLibrary::loadPlaylists()
             stored.uris.append(uri.toString());
         }
         m_storedPlaylists.append(stored);
+    }
+    const QJsonObject placed = root.value(QStringLiteral("placed")).toObject();
+    for (auto it = placed.begin(); it != placed.end(); ++it) {
+        QList<PlacedFile> files;
+        for (const QJsonValue &value : it.value().toArray()) {
+            const QJsonObject object = value.toObject();
+            files.append({object.value(QStringLiteral("uri")).toString(), object.value(QStringLiteral("after")).toString(),
+                          object.value(QStringLiteral("at")).toInt(-1)});
+        }
+        m_placedFiles.insert(it.key(), files);
     }
     for (const QJsonValue &value : root.value(QStringLiteral("copies")).toArray()) {
         const QJsonObject object = value.toObject();
@@ -686,10 +698,23 @@ void LocalLibrary::savePlaylists() const
                                    {QStringLiteral("size"), it->size},
                                    {QStringLiteral("modified"), it->modified}});
     }
-    file.write(QJsonDocument(QJsonObject {{QStringLiteral("version"), kPlaylistsVersion},
-                                          {QStringLiteral("playlists"), playlists},
-                                          {QStringLiteral("copies"), copies}})
-                   .toJson(QJsonDocument::Compact));
+    QJsonObject placed;
+    for (auto it = m_placedFiles.cbegin(); it != m_placedFiles.cend(); ++it) {
+        QJsonArray files;
+        for (const PlacedFile &placedFile : *it) {
+            files.append(QJsonObject {{QStringLiteral("uri"), placedFile.uri},
+                                      {QStringLiteral("after"), placedFile.after},
+                                      {QStringLiteral("at"), placedFile.at}});
+        }
+        placed.insert(it.key(), files);
+    }
+    QJsonObject root {{QStringLiteral("version"), placed.isEmpty() ? kPlaylistsVersion : kPlacedFilesVersion},
+                      {QStringLiteral("playlists"), playlists},
+                      {QStringLiteral("copies"), copies}};
+    if (!placed.isEmpty()) {
+        root.insert(QStringLiteral("placed"), placed);
+    }
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
     if (!file.commit()) {
         qCWarning(lcLocal).noquote() << "could not keep the playlists in" << m_playlistsPath << ':' << file.errorString();
     }
@@ -704,6 +729,7 @@ void LocalLibrary::publishPlaylists()
         playlists.append(describe(stored, index));
     }
     m_playlists->setItems(playlists);
+    ++m_filesRevision;
     emit playlistsChanged();
 }
 
@@ -852,13 +878,14 @@ bool LocalLibrary::updatePlaylist(const QString &id, const QString &name, const 
 bool LocalLibrary::deletePlaylist(const QString &id)
 {
     const StoredPlaylist *stored = findPlaylist(id);
-    if (!stored) {
+    if (!stored && !m_placedFiles.contains(id)) {
         return false;
     }
-    if (!stored->cover.isEmpty()) {
+    if (stored && !stored->cover.isEmpty()) {
         QFile::remove(m_coverDirectory + u'/' + stored->cover);
     }
     m_storedPlaylists.removeIf([&](const StoredPlaylist &item) { return item.id == id; });
+    m_placedFiles.remove(id);
     collectCopies();
     savePlaylists();
     publishPlaylists();
@@ -873,7 +900,7 @@ int LocalLibrary::addSongs(const QString &id, const QList<Song> &songs)
             paths.append(song.localPath());
         }
     }
-    if (!findPlaylist(id) || paths.isEmpty()) {
+    if (!takesFiles(id) || paths.isEmpty()) {
         return 0;
     }
     keepTracks(id, paths);
@@ -888,7 +915,7 @@ void LocalLibrary::addFiles(const QString &playlistId, const QList<QUrl> &urls)
             paths.append(url.toLocalFile());
         }
     }
-    if (!findPlaylist(playlistId) || paths.isEmpty()) {
+    if (!takesFiles(playlistId) || paths.isEmpty()) {
         emit tracksAdded(playlistId, 0, QStringLiteral("There was nothing there to add."));
         return;
     }
@@ -898,7 +925,13 @@ void LocalLibrary::addFiles(const QString &playlistId, const QList<QUrl> &urls)
 int LocalLibrary::removeSong(const QString &id, const QString &uri)
 {
     StoredPlaylist *stored = findPlaylist(id);
-    const int removed = stored ? int(stored->uris.removeAll(uri)) : 0;
+    int removed = stored ? int(stored->uris.removeAll(uri)) : 0;
+    if (const auto placed = m_placedFiles.find(id); placed != m_placedFiles.end()) {
+        removed += int(placed->removeIf([&](const PlacedFile &file) { return file.uri == uri; }));
+        if (placed->isEmpty()) {
+            m_placedFiles.erase(placed);
+        }
+    }
     if (removed > 0) {
         collectCopies();
         savePlaylists();
@@ -1098,10 +1131,13 @@ void LocalLibrary::finishKeeping(const QString &id, const KeepResult &result)
         return;
     }
 
+    const bool there = takesFiles(id);
     StoredPlaylist *stored = findPlaylist(id);
-    if (stored) {
-        for (const Kept &kept : result.kept) {
+    for (const Kept &kept : result.kept) {
+        if (stored) {
             stored->uris.append(kept.uri);
+        } else if (there) {
+            m_placedFiles[id].append({kept.uri, {}, -1});
         }
     }
     // copied for a playlist deleted meanwhile: let go again
@@ -1114,7 +1150,7 @@ void LocalLibrary::finishKeeping(const QString &id, const KeepResult &result)
     } else if (!result.failed.isEmpty()) {
         problem = QStringLiteral("%1 files could not be added.").arg(result.failed.size());
     }
-    emit tracksAdded(id, stored ? int(result.kept.size()) : 0, problem);
+    emit tracksAdded(id, there ? int(result.kept.size()) : 0, problem);
 }
 
 void LocalLibrary::adoptOutsideTracks()
@@ -1133,13 +1169,30 @@ void LocalLibrary::adoptOutsideTracks()
     }
 }
 
+QStringList LocalLibrary::heldUris() const
+{
+    QStringList uris;
+    for (const StoredPlaylist &stored : m_storedPlaylists) {
+        uris += stored.uris;
+    }
+    for (const QList<PlacedFile> &placed : m_placedFiles) {
+        for (const PlacedFile &file : placed) {
+            uris.append(file.uri);
+        }
+    }
+    return uris;
+}
+
+bool LocalLibrary::takesFiles(const QString &id) const
+{
+    return id.startsWith(kLocalPrefix) ? findPlaylist(id) != nullptr : !id.isEmpty();
+}
+
 void LocalLibrary::collectCopies()
 {
     QSet<QString> held;
-    for (const StoredPlaylist &stored : std::as_const(m_storedPlaylists)) {
-        for (const QString &uri : stored.uris) {
-            held.insert(QUrl(uri).toLocalFile());
-        }
+    for (const QString &uri : heldUris()) {
+        held.insert(QUrl(uri).toLocalFile());
     }
     const QDir store(m_trackStore);
     for (auto it = m_copies.begin(); it != m_copies.end();) {
@@ -1171,10 +1224,8 @@ void LocalLibrary::sweepStore()
     for (auto it = m_copies.cbegin(); it != m_copies.cend(); ++it) {
         known.insert(folderOf(it.key()));
     }
-    for (const StoredPlaylist &stored : std::as_const(m_storedPlaylists)) {
-        for (const QString &uri : stored.uris) {
-            known.insert(folderOf(QUrl(uri).toLocalFile()));
-        }
+    for (const QString &uri : heldUris()) {
+        known.insert(folderOf(QUrl(uri).toLocalFile()));
     }
     for (const QString &folder : store.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         if (!known.contains(folder)) {
@@ -1215,6 +1266,75 @@ void LocalLibrary::reorder(const QString &id, const QStringList &uris)
     stored->uris = ordered;
     savePlaylists();
     publishPlaylists();
+}
+
+QList<Song> LocalLibrary::withFiles(const QString &spotifyId, const QList<Song> &songs) const
+{
+    QList<Song> spotifys = songs;
+    spotifys.removeIf([](const Song &song) { return song.isLocalFile(); });
+    const auto placed = m_placedFiles.constFind(spotifyId);
+    if (placed == m_placedFiles.cend()) {
+        return spotifys;
+    }
+    const auto slotOf = [&spotifys](const PlacedFile &file) {
+        const int count = int(spotifys.size());
+        if (file.at < 0) {
+            return count;
+        }
+        if (file.after.isEmpty()) {
+            return 0;
+        }
+        int best = -1;
+        for (int index = 0; index < count; ++index) {
+            if (spotifys.at(index).uri == file.after
+                && (best < 0 || std::abs(index + 1 - file.at) < std::abs(best - file.at))) {
+                best = index + 1;
+            }
+        }
+        return best < 0 ? std::min(file.at, count) : best;
+    };
+    const SongIndex index = indexSongs();
+    QHash<int, QList<Song>> files;
+    for (const PlacedFile &file : *placed) {
+        if (const Song *song = index.value(file.uri)) {
+            files[slotOf(file)].append(song->freshInstance());
+        }
+    }
+    QList<Song> mixed = files.value(0);
+    mixed.reserve(spotifys.size() + placed->size());
+    for (int position = 0; position < spotifys.size(); ++position) {
+        mixed.append(spotifys.at(position));
+        mixed.append(files.value(position + 1));
+    }
+    return mixed;
+}
+
+void LocalLibrary::placeFiles(const QString &spotifyId, const QList<Song> &songs)
+{
+    const auto placed = m_placedFiles.find(spotifyId);
+    if (placed == m_placedFiles.end()) {
+        return;
+    }
+    QList<PlacedFile> left = *placed;
+    QList<PlacedFile> next;
+    PlacedFile spot {{}, {}, 0};
+    for (const Song &song : songs) {
+        if (!song.isLocalFile()) {
+            spot.after = song.uri;
+            ++spot.at;
+            continue;
+        }
+        const auto held = std::find_if(left.begin(), left.end(), [&](const PlacedFile &file) { return file.uri == song.uri; });
+        if (held != left.end()) {
+            left.erase(held);
+            next.append({song.uri, spot.after, spot.at});
+        }
+    }
+    next += left;
+    if (next != *placed) {
+        *placed = next;
+        savePlaylists();
+    }
 }
 
 } // namespace swiftify

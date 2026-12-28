@@ -62,6 +62,7 @@ public:
     void invalidate(const QUrl &url);
 
 private:
+    void download(const QUrl &url, int attempt);
     void finishDownload(const QUrl &url, const QByteArray &data);
 
     QNetworkAccessManager *m_network;

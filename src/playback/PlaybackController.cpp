@@ -625,14 +625,21 @@ void PlaybackController::shufflePlay(SongListModel *model)
 
 void PlaybackController::playInOrder(SongListModel *model)
 {
-    if (!model || model->count() == 0) {
+    if (model) {
+        playInOrder(model->songs());
+    }
+}
+
+void PlaybackController::playInOrder(const QList<Song> &songs)
+{
+    if (songs.isEmpty()) {
         return;
     }
     if (m_shuffle) {
         m_shuffle = false;
         emit shuffleChanged();
     }
-    beginPlayback(model->songs().at(0), model->songs(), false);
+    beginPlayback(songs.first(), songs, false);
 }
 
 void PlaybackController::playSong(const Song &song)
@@ -653,6 +660,7 @@ void PlaybackController::playLoadingTest()
 
 void PlaybackController::beginPlayback(const Song &song, const QList<Song> &queue, bool fromSearch)
 {
+    emit playbackChosen();
     const bool inQueue = std::any_of(queue.begin(), queue.end(), [&](const Song &item) { return item.isSameInstance(song); });
     m_queue = inQueue ? queue : QList<Song> {song};
     m_history.clear();

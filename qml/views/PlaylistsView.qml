@@ -41,7 +41,6 @@ GridView {
     readonly property real available: width - 2 * margin + 20
     readonly property int columns: Math.max(1, Math.floor(available / 200))
     readonly property real tile: available / columns - 20
-    property playlist menuPlaylist
 
     leftMargin: margin - 10
     rightMargin: margin - 10
@@ -53,7 +52,7 @@ GridView {
     reuseItems: true
     ScrollBar.vertical: StyledScrollBar { topPadding: 3 + Appearance.sizes.topBarHeight }
 
-    OverscrollStretch { target: root }
+    OverscrollBounce { target: root }
 
     // the new-playlist tile comes first on the full grid
     model: source.count + leading
@@ -105,38 +104,12 @@ GridView {
             onClicked: Library.showLocalTracks()
         }
 
-        MediaCard {
+        PlaylistCard {
             x: 10
             visible: !cell.isNewTile && !cell.isTracksTile
             artworkSize: root.tile
-            artworkUrl: cell.playlist.artworkUrl
-            fallbackKey: cell.playlist.id.length > 0 ? cell.playlist.id : cell.playlist.name
-            placeholderSymbol: "queue_music"
-            title: cell.playlist.name
-            subtitle: Format.songCount(cell.playlist.songCount)
-            onClicked: Library.selectPlaylist(cell.playlist)
-            onSecondaryClicked: {
-                root.menuPlaylist = cell.playlist
-                pinMenu.popupHere()
-            }
-
-            Rectangle {
-                x: root.tile - width - 8
-                y: 8
-                Reveal.shown: Library.pinsRevision >= 0 && Library.isPinned(cell.playlist.id)
-                width: 28
-                height: 28
-                radius: 14
-                color: Qt.rgba(0, 0, 0, 0.55)
-
-                MaterialSymbol {
-                    anchors.centerIn: parent
-                    text: "push_pin"
-                    iconSize: 15
-                    fill: 1
-                    color: "white"
-                }
-            }
+            playlist: cell.playlist
+            subtitle: Format.songCount(playlist.songCount + (LocalFiles.filesRevision >= 0 ? LocalFiles.filesIn(playlist.id) : 0))
         }
 
         // a dashed tile that starts a new playlist
@@ -179,44 +152,11 @@ GridView {
         }
     }
 
-
     EmptyState {
         anchors.centerIn: parent
         Reveal.shown: root.pinnedOnly && Library.pinnedPlaylists.count === 0
         symbol: "push_pin"
         title: qsTr("No Pinned Playlists")
         description: qsTr("Right-click a playlist to pin it here.")
-    }
-
-    MenuLoader {
-        id: pinMenu
-        sourceComponent: StyledMenu {
-            StyledMenuItem {
-                id: pinItem
-                readonly property bool pinned: Library.pinsRevision >= 0 && Library.isPinned(root.menuPlaylist.id)
-                text: pinned ? qsTr("Unpin Playlist") : qsTr("Pin Playlist")
-                symbol: pinned ? "keep_off" : "keep"
-                onTriggered: {
-                    if (!pinItem.pinned) {
-                        UiState.burst(pinItem, "pin")
-                    }
-                    Library.togglePinned(root.menuPlaylist)
-                }
-            }
-            // spotify's are deleted from their own page, a local one from
-            // here too: nothing else lists it
-            StyledMenuSeparator {
-                visible: root.local
-                height: visible ? implicitHeight : 0
-            }
-            StyledMenuItem {
-                visible: root.local
-                height: visible ? implicitHeight : 0
-                text: qsTr("Delete Playlist")
-                symbol: "delete"
-                destructive: true
-                onTriggered: UiState.deletePlaylistRequested(root.menuPlaylist)
-            }
-        }
     }
 }

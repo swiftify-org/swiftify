@@ -41,7 +41,7 @@ Flickable {
     contentHeight: column.implicitHeight + 24 + Appearance.sizes.playerBarClearance
     ScrollBar.vertical: StyledScrollBar { topPadding: 3 + Appearance.sizes.topBarHeight }
 
-    OverscrollStretch { target: root }
+    OverscrollBounce { target: root }
 
     /// whether something `top` down the page and `height` tall is in sight,
     /// or within `slack` of it
@@ -258,12 +258,21 @@ Flickable {
                     font.letterSpacing: -0.5
                 }
                 StyledText {
+                    id: spotlightArtists
                     width: parent.width
                     text: root.spotlightSong.artists
                     elide: Text.ElideRight
                     font.pixelSize: Appearance.fontSize.larger
                     font.weight: Font.Medium
                     color: Appearance.colors.onSurfaceVariant
+
+                    ArtistLinks {
+                        anchors.fill: parent
+                        names: root.spotlightSong.artistLinks
+                        font: spotlightArtists.font
+                        color: spotlightArtists.color
+                        onChosen: (index) => UiState.goToArtist(root.spotlightSong, index)
+                    }
                 }
                 StyledText {
                     width: parent.width
@@ -376,14 +385,10 @@ Flickable {
             showsSeeAll: true
             onSeeAll: Library.showPinnedPlaylists()
             model: Math.min(8, Library.pinnedPlaylists.count)
-            delegate: MediaCard {
+            delegate: PlaylistCard {
                 required property int index
-                readonly property playlist playlist: Library.pinnedPlaylists.at(index)
-                artworkUrl: playlist.artworkUrl
-                fallbackKey: playlist.id.length > 0 ? playlist.id : playlist.name
-                title: playlist.name
+                playlist: Library.pinnedPlaylists.at(index)
                 subtitle: playlist.ownerDisplayName
-                onClicked: Library.selectPlaylist(playlist)
             }
         }
 
@@ -398,14 +403,10 @@ Flickable {
             showsSeeAll: true
             onSeeAll: Library.showPlaylists()
             model: Math.min(8, Library.playlists.count)
-            delegate: MediaCard {
+            delegate: PlaylistCard {
                 required property int index
-                readonly property playlist playlist: Library.playlists.at(index)
-                artworkUrl: playlist.artworkUrl
-                fallbackKey: playlist.id.length > 0 ? playlist.id : playlist.name
-                title: playlist.name
+                playlist: Library.playlists.at(index)
                 subtitle: playlist.ownerDisplayName
-                onClicked: Library.selectPlaylist(playlist)
             }
         }
 
@@ -424,6 +425,8 @@ Flickable {
                 artworkUrl: song.artworkUrl
                 title: song.name
                 subtitle: song.artists
+                subtitleLinks: song.artistLinks
+                onSubtitleLinkChosen: (index) => UiState.goToArtist(song, index)
                 current: Player.hasSong && Player.currentSong.instanceId === song.instanceId
                 badgeSymbol: current && Player.playing ? "graphic_eq" : "play_arrow"
                 onClicked: Player.playFromModel(Library.recentlyPlayed, index)
@@ -467,6 +470,8 @@ Flickable {
                 artworkUrl: album.artworkUrl
                 title: album.name
                 subtitle: album.artists
+                subtitleLinks: album.artistLinks
+                onSubtitleLinkChosen: (index) => Library.goToAlbumArtist(album, index)
                 onClicked: Library.selectAlbum(album)
             }
         }

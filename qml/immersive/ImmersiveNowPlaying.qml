@@ -301,6 +301,16 @@ Item {
                         font.weight: Font.Medium
                         color: Qt.rgba(1, 1, 1, 0.62)
                         animateChange: !metadataFade.running
+
+                        ArtistLinks {
+                            x: artistText.textX
+                            width: artistText.textWidth
+                            height: parent.height
+                            names: root.shownSong.artistLinks
+                            font: artistText.font
+                            color: artistText.color
+                            onChosen: (index) => UiState.goToArtist(root.shownSong, index)
+                        }
                     }
 
                     IconButton {

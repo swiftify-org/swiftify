@@ -35,7 +35,8 @@ Item {
     opacity: enabled ? 1 : 0.38
 
     StyledText {
-        x: 12
+        anchors.left: parent.left
+        anchors.leftMargin: 12
         anchors.right: choices.left
         anchors.rightMargin: 12
         anchors.verticalCenter: parent.verticalCenter

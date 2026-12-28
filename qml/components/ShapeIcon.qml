@@ -41,6 +41,7 @@ Item {
     property color iconColor: Appearance.colors.onSecondaryContainer
 
     readonly property string target: hovered && hoverShape.length > 0 ? hoverShape : shape
+    readonly property bool heart: target === "heart"
     property string fromShape: target
     property real progress: 1
     // it arrives as it is; only later changes morph
@@ -75,7 +76,9 @@ Item {
 
     MaterialShape {
         id: body
-        anchors.fill: parent
+        anchors.centerIn: parent
+        width: root.width * (root.heart ? 1.2 : 1)
+        height: root.height * (root.heart ? 1.2 : 1)
         keepsShape: root.keepsShape
         shape: root.fromShape
         morphTo: root.target
@@ -97,7 +100,7 @@ Item {
     MaterialSymbol {
         anchors.centerIn: parent
         text: root.symbol
-        iconSize: root.iconSize
+        iconSize: root.heart ? Math.round(root.iconSize * 0.85) : root.iconSize
         fill: root.fill
         color: root.iconColor
         rotation: root.hovered ? -10 : 0

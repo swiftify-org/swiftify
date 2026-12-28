@@ -27,6 +27,7 @@ Item {
     /// the playlist it opened on. a page kept behind a newer one (PageHost)
     /// holds on to its own rather than following the library elsewhere
     property playlist playlist
+    readonly property alias scroller: page
 
     Binding {
         target: root
@@ -36,6 +37,7 @@ Item {
         restoreMode: Binding.RestoreNone
     }
     readonly property bool filterActive: Library.playlistFilterQuery.trim().length > 0
+    readonly property int files: LocalFiles.filesRevision >= 0 ? LocalFiles.filesIn(playlist.id) : 0
 
     EmptyState {
         anchors.centerIn: parent
@@ -44,9 +46,45 @@ Item {
         title: qsTr("Playlist Unavailable")
     }
 
+    readonly property bool wantsSuggestions: visible && Session.connected && page.takesSuggestions && page.nearsEnd
+    onWantsSuggestionsChanged: Qt.callLater(askForSuggestions)
+
+    function askForSuggestions() {
+        page.forceLayout()
+        if (wantsSuggestions) {
+            Library.loadSuggestedSongs()
+        }
+    }
+
+    Connections {
+        target: Library
+        enabled: root.visible
+        function onSongAddFinished(uri: string, playlist: playlist, ok: bool) {
+            const before = page.footerItem ? page.footerItem.y : 0
+            if (!ok || playlist.id !== root.playlist.id || !page.takesSuggestions || before > page.contentY + page.height) {
+                return
+            }
+            page.forceLayout()
+            const end = page.originY + page.contentHeight + page.bottomMargin - page.height
+            page.contentY = Math.max(page.contentY, Math.min(end, page.contentY + page.footerItem.y - before))
+        }
+    }
+
     SongListPage {
+        id: page
+
+        readonly property bool takesSuggestions: Library.selectedPlaylistEditable && !root.playlist.isLocal
+                                                 && !Library.loadingSongs && !root.filterActive
+        readonly property bool nearsEnd: footerItem !== null && footerItem.y < contentY + 2 * height
+
         anchors.fill: parent
         Reveal.shown: root.playlist.valid
+        footer: SuggestedSongs {
+            width: page.width
+            height: visible ? implicitHeight : 0
+            visible: page.takesSuggestions && (Library.suggestedSongs.count > 0 || Library.suggestingSongs)
+            playlist: root.playlist
+        }
         songs: Library.displayedPlaylistSongs
         loading: Library.loadingSongs
         allowsPlaylistRemoval: Library.selectedPlaylistEditable
@@ -54,7 +92,7 @@ Item {
         showsEmpty: Library.playlistSongs.count === 0 || Library.displayedPlaylistSongs.count === 0
         emptySymbol: Library.playlistSongs.count === 0 ? "music_note" : "search_off"
         emptyTitle: Library.playlistSongs.count === 0 ? qsTr("No Songs") : qsTr("No Results for “%1”").arg(Library.playlistFilterQuery.trim())
-        emptyDescription: Library.playlistSongs.count > 0 ? qsTr("Check the spelling or try a new search.") : root.playlist.isLocal ? qsTr("Add tracks from anywhere on your computer, or drop them here.") : qsTr("Add songs from Search using the More menu.")
+        emptyDescription: Library.playlistSongs.count > 0 ? qsTr("Check the spelling or try a new search.") : root.playlist.isLocal ? qsTr("Add tracks from anywhere on your computer, or drop them here.") : Library.selectedPlaylistEditable ? qsTr("The plus above finds songs by name.") : ""
 
         MusicPicker {
             id: trackPicker
@@ -67,7 +105,7 @@ Item {
             kind: root.playlist.isLocal ? "LOCAL PLAYLIST" : "PLAYLIST"
             title: root.playlist.name
             description: root.playlist.description
-            facts: Format.joined([root.playlist.ownerDisplayName, Format.songCount(root.playlist.songCount), Format.totalDuration(Library.playlistSongs.totalDurationMs)], "  •  ")
+            facts: Format.joined([root.playlist.ownerDisplayName, Format.songCount(root.playlist.songCount + root.files), Format.totalDuration(Library.playlistSongs.totalDurationMs)], "  •  ")
 
             actions: [
                 TextButton {
@@ -104,6 +142,16 @@ Item {
                     labelColor: shuffleButton.scheme.onPrimaryContainer
                     enabled: Library.displayedPlaylistSongs.count > 0
                     onClicked: Player.shufflePlay(Library.displayedPlaylistSongs)
+                },
+                IconButton {
+                    objectName: "addSongsButton"
+                    visible: !root.playlist.isLocal && Library.selectedPlaylistEditable
+                    size: parent ? parent.actionSize : 48
+                    iconSize: 28
+                    symbol: "add"
+                    tooltip: qsTr("Add Songs")
+                    enabled: !Library.loadingSongs
+                    onClicked: UiState.beginAddSongs()
                 },
                 // a playlist made here takes tracks from anywhere: copies,
                 // so the originals can move or go

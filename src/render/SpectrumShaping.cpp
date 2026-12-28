@@ -100,11 +100,12 @@ QList<float> loadingPulse(int count, float phase, float rest)
     // the sweep takes what the rest leaves of the cycle; through the rest the
     // bump waits off the far end, where nothing of it shows
     const float sweeping = 1.0f - std::clamp(rest, 0.0f, 0.95f);
-    const float progress = std::clamp(phase / sweeping, 0.0f, 1.0f);
+    const float passed = std::clamp(phase / sweeping, 0.0f, 1.0f);
+    const float progress = passed * passed * (3.0f - 2.0f * passed);
     const float width = std::max(0.9f, float(count) * 0.06f);
     // it comes in from, and goes out to, far enough off either end that
     // none of it shows there: the wait is still
-    const float margin = width * 2.5f;
+    const float margin = width * 1.8f;
     const float start = -margin;
     const float end = float(count - 1) + margin;
     const float center = start + (end - start) * progress;

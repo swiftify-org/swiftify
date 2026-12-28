@@ -60,13 +60,16 @@ Item {
     /// its width (up to the 640 a spotify cover comes at): over three times
     /// the memory for each one shown. a coarser step, half as big again each
     /// time, decoded a card shown at 352 pixels at 384, a fifth more again
-    readonly property int pixelSize: {
+    readonly property int pixelSize: decodedSize(Math.max(width, height))
+    function decodedSize(shown: real): int {
         const zoom = Settings.zoom > 0 ? Settings.zoom : 1
         const screenRatio = Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
         const totalRatio = screenRatio * zoom
-        const pixels = Math.min(maximumPixelSize, Math.max(16, Math.ceil(Math.max(width, height) * totalRatio / 32) * 32))
+        const pixels = Math.min(maximumPixelSize, Math.max(16, Math.ceil(shown * totalRatio / 32) * 32))
         return Math.ceil(pixels / screenRatio)
     }
+    property real standInSize: 0
+    readonly property int standInPixelSize: standInSize > 0 ? decodedSize(standInSize) : 0
     /// what back holds is the cover front is loading, at another size
     readonly property bool sameCover: back.status === Image.Ready && back.source.toString() === front.source.toString()
     /// how deep the edge's scallops cut, in pixels; 0 is a plain edge. while
@@ -112,6 +115,22 @@ Item {
     onSourceChanged: {
         sourceChangedAt = Date.now()
         if (source.toString().length === 0) {
+            back.source = ""
+        }
+        standIn()
+    }
+    onStandInPixelSizeChanged: standIn()
+    Component.onCompleted: standIn()
+
+    function standIn() {
+        const cover = artworkUrl(source)
+        if (standInPixelSize === 0 || cover.length === 0 || (ready && front.source.toString() === cover)) {
+            return
+        }
+        back.source = ""
+        back.sourceSize = Qt.size(standInPixelSize, standInPixelSize)
+        back.source = cover
+        if (back.status !== Image.Ready) {
             back.source = ""
         }
     }

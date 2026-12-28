@@ -1015,6 +1015,11 @@ QCoro::Task<QString> SoloistCore::artistTopTracksJson(QString artistUri)
     co_return co_await m_fallback->artistTopTracksJson(artistUri);
 }
 
+QCoro::Task<QString> SoloistCore::suggestedTracksJson(QStringList sources, QStringList seen)
+{
+    co_return co_await m_fallback->suggestedTracksJson(sources, seen);
+}
+
 void SoloistCore::setStreamQuality(int kbps)
 {
     m_fallback->setStreamQuality(kbps);

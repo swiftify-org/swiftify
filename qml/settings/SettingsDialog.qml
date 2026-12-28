@@ -88,7 +88,7 @@ T.Popup {
             clip: true
 
             ScrollBar.vertical: StyledScrollBar {}
-            OverscrollStretch { target: railScroller }
+            OverscrollBounce { target: railScroller }
 
             Column {
                 id: rail
@@ -193,7 +193,7 @@ T.Popup {
                 contentHeight: pages.implicitHeight
                 clip: true
 
-                OverscrollStretch { target: scroller }
+                OverscrollBounce { target: scroller }
 
                 SettingsPages {
                     id: pages

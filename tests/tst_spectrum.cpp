@@ -84,6 +84,16 @@ private slots:
         QVERIFY(*std::max_element(resting.begin(), resting.end()) < 0.07f);
         const QList<float> sweeping = spectrum::loadingPulse(48, 0.4f, 0.22f);
         QVERIFY(*std::max_element(sweeping.begin(), sweeping.end()) > 0.8f);
+
+        const auto moved = [](float from, float to) {
+            const auto peak = [](float phase) {
+                const QList<float> levels = spectrum::loadingPulse(48, phase);
+                return int(std::max_element(levels.begin(), levels.end()) - levels.begin());
+            };
+            return peak(to) - peak(from);
+        };
+        QVERIFY(moved(0.45f, 0.55f) >= 2 * moved(0.15f, 0.25f));
+        QVERIFY(moved(0.45f, 0.55f) >= 2 * moved(0.75f, 0.85f));
     }
 
     void aRingPulsesDownBothSidesThenWaits()

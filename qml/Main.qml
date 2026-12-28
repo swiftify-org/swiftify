@@ -138,6 +138,17 @@ ApplicationWindow {
             const dialog = deleteDialog.item as DeletePlaylistDialog
             dialog.ask(playlist)
         }
+        function onPlaylistMenuRequested(playlist: playlist) {
+            playlistMenu.active = true
+            const menu = playlistMenu.item as PlaylistOptionsMenu
+            menu.playlist = playlist
+            playlistMenu.popupHere()
+        }
+        function onAddSongsRequested() {
+            addSongs.active = true
+            const dialog = addSongs.item as AddSongsDialog
+            dialog.openFor(Library.selectedPlaylist)
+        }
         function onCreatePlaylistRequested() {
             playlistEditor.active = true
             const editor = playlistEditor.item as PlaylistEditor
@@ -170,6 +181,15 @@ ApplicationWindow {
             playlistEditor.active = true
             const editor = playlistEditor.item as PlaylistEditor
             editor.openForEdit(Library.selectedPlaylist)
+        }
+    }
+
+    Connections {
+        target: Library
+        function onSongAddFinished(uri: string, playlist: playlist, ok: bool) {
+            if (ok && Library.selectedPlaylistId !== playlist.id) {
+                toast.show(qsTr("Added to “%1”").arg(playlist.name))
+            }
         }
     }
 
@@ -318,6 +338,15 @@ ApplicationWindow {
                 clip: true
             }
 
+            ToolbarBlur {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                backdrop: pageContent
+                page: pageContent.scroller
+                ground: sheet.color
+            }
+
             // a cover on its way between a card and a page's hero, over the
             // pages but under the top bar and the player
             Item {
@@ -415,6 +444,7 @@ ApplicationWindow {
         // music files and folders dropped onto the window go into Local Files
         DropArea {
             id: musicDrop
+            readonly property bool intoPlaylist: Library.page === Library.Page.Playlist && Library.selectedPlaylistEditable
             anchors.fill: parent
             enabled: Session.libraryConnected
             onEntered: (drag) => drag.accepted = drag.hasUrls
@@ -423,8 +453,7 @@ ApplicationWindow {
                     return
                 }
                 drop.accept(Qt.CopyAction)
-                // onto a playlist made here, they are copied into it
-                if (Library.page === Library.Page.Playlist && Library.selectedPlaylist.isLocal) {
+                if (intoPlaylist) {
                     LocalFiles.addFiles(Library.selectedPlaylistId, drop.urls)
                     toast.show(qsTr("Adding to “%1”…").arg(Library.selectedPlaylist.name))
                 } else if (LocalFiles.addSources(drop.urls) > 0) {
@@ -465,7 +494,7 @@ ApplicationWindow {
                     }
                     TitleText {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: qsTr("Add to Local Files")
+                        text: musicDrop.intoPlaylist ? qsTr("Add to “%1”").arg(Library.selectedPlaylist.name) : qsTr("Add to Local Files")
                         font.pixelSize: Appearance.fontSize.headline
                         color: Appearance.colors.onPrimaryContainer
                     }
@@ -845,6 +874,17 @@ ApplicationWindow {
     }
 
     Loader {
+        id: addSongs
+        active: false
+        sourceComponent: AddSongsDialog {
+            onClosed: Qt.callLater(() => {
+                addSongs.active = false
+                App.trimMemory()
+            })
+        }
+    }
+
+    Loader {
         id: trackEditor
         active: false
         sourceComponent: LocalTrackEditor {
@@ -857,6 +897,11 @@ ApplicationWindow {
 
     SongOptionsMenu {
         id: songMenu
+    }
+
+    MenuLoader {
+        id: playlistMenu
+        sourceComponent: PlaylistOptionsMenu {}
     }
 
     Shortcut { sequence: "Space"; enabled: Player.hasSong; onActivated: Player.togglePlayback() }

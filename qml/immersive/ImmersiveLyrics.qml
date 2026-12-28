@@ -28,6 +28,11 @@ Item {
     id: root
 
     property MaterialScheme scheme: PlayerStyle.darkScheme
+    property int fontSize: 30
+
+    onFontSizeChanged: Qt.callLater(list.follow, false)
+    onWidthChanged: Qt.callLater(list.follow, false)
+    onHeightChanged: Qt.callLater(list.follow, false)
 
     Column {
         anchors.centerIn: parent
@@ -67,13 +72,13 @@ Item {
         bottomMargin: 30
         leftMargin: 8
         rightMargin: 8
-        // dragged past either end, it stretches and springs back
+        // dragged past either end, it follows and springs back
         cacheBuffer: 1200
         // the fade hides lines scrolled past the edge, the clip keeps them
         // from taking clicks meant for the top bar
         clip: true
 
-        OverscrollStretch { target: list }
+        OverscrollBounce { target: list }
         // a step moves every line at once; each then springs from where it
         // was to its new place, the ones nearest the sung line first, so the
         // column arrives as a wave rather than a block
@@ -217,7 +222,7 @@ Item {
                 bottomPadding: 14
                 text: line.words.length > 0 ? (Settings.lyricsRomajiMode === "full" && line.romaji.length > 0 ? line.romaji : line.words) : "♪"
                 wrapMode: Text.Wrap
-                font.pixelSize: 30
+                font.pixelSize: root.fontSize
                 font.weight: Font.Bold
                 color: "white"
                 opacity: line.active ? 1 : 0.28
@@ -237,7 +242,7 @@ Item {
                 visible: Settings.lyricsRomajiMode === "partial" && line.romaji.length > 0
                 text: line.romaji
                 wrapMode: Text.Wrap
-                font.pixelSize: 16
+                font.pixelSize: Math.round(root.fontSize * 0.53)
                 color: Qt.rgba(1, 1, 1, line.active ? 0.72 : 0.28)
             }
 

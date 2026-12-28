@@ -22,6 +22,8 @@
 #include "app/Settings.h"
 #include "core/Async.h"
 #include "library/LibraryStore.h"
+#include "library/LocalLibrary.h"
+#include "playback/PlaybackController.h"
 #include "spotify/SpotifyJson.h"
 #include "spotify/CredentialStore.h"
 #include "spotify/OAuthFlow.h"
@@ -37,6 +39,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QRegularExpression>
 #include <QTimeZone>
 #include <QTimer>
 #include <QUrlQuery>
@@ -113,6 +116,7 @@ public:
     QHash<QString, QByteArray> api;
     /// every web api call, as its method, path and query
     QStringList apiCalls;
+    QList<QByteArray> apiBodies;
 
     /// a new login, and its first refresh token
     QString login()
@@ -140,6 +144,9 @@ protected:
             apiCalls << QStringLiteral("%1 %2%3").arg(
                 request.attribute(QNetworkRequest::CustomVerbAttribute).toString(), request.url().path(),
                 query.isEmpty() ? QString() : u'?' + query);
+            if (data) {
+                apiBodies << data->readAll();
+            }
             const auto found = api.constFind(request.url().path());
             return found == api.cend() ? reply(request, 404, R"({"error":{"status":404,"message":"Not found"}})")
                                        : reply(request, 200, *found);
@@ -238,6 +245,22 @@ public:
         co_return;
     }
 };
+
+QByteArray silentWav()
+{
+    const auto number = [](quint32 value, int bytes) {
+        QByteArray result;
+        for (int index = 0; index < bytes; ++index) {
+            result.append(char(value >> (8 * index) & 0xff));
+        }
+        return result;
+    };
+    const QByteArray samples(22'050, char(0x80));
+    const QByteArray format = "fmt " + number(16, 4) + number(1, 2) + number(1, 2) + number(44'100, 4) + number(44'100, 4)
+        + number(1, 2) + number(8, 2);
+    const QByteArray body = "WAVE" + format + "data" + number(quint32(samples.size()), 4) + samples;
+    return "RIFF" + number(quint32(body.size()), 4) + body;
+}
 
 QCoro::Task<> fetchLibraryToken(SpotifySession &session, QStringList &tokens)
 {
@@ -641,6 +664,384 @@ private slots:
         QTRY_COMPARE(library.artistAlbums()->items().size(), 1);
         QCOMPARE(library.artistAlbums()->items().first().name, QStringLiteral("Left Behind"));
         QVERIFY(names().isEmpty());
+        QCOMPARE(rig.errors.message(), QString());
+    }
+
+    void aPlaylistPlaysWithoutBeingOpened()
+    {
+        Rig rig;
+        QTemporaryDir directory;
+        Settings settings(directory.filePath(QStringLiteral("swiftify.conf")));
+        LibraryStore library(&rig.session, &settings, &rig.errors);
+        PlaybackController player(&rig.core, &rig.session, &settings, &rig.errors);
+        library.attachPlayer(&player);
+        rig.accounts.api.insert(QStringLiteral("/v1/me"), R"({"id":"me","display_name":"Me"})");
+        rig.accounts.api.insert(QStringLiteral("/v1/playlists/mine/items"),
+                                R"({"items":[{"item":{"type":"track","uri":"spotify:track:a","name":"First"}},)"
+                                R"({"item":{"type":"track","uri":"spotify:track:b","name":"Second"}}]})");
+        rig.accounts.api.insert(QStringLiteral("/v1/playlists/empty/items"), R"({"items":[]})");
+        rig.storeLibrary(rig.accounts.login(), QStringLiteral("access"), 60);
+        rig.storePlayback(rig.accounts.login(), QStringLiteral("librespot-login"));
+        rig.session.restoreSavedSessions();
+        QTRY_COMPARE(library.profileId(), QStringLiteral("me"));
+        settle();
+        const auto connect = rig.core.take(QStringLiteral("connectStored"));
+        QVERIFY(connect);
+        connect->succeed(QStringLiteral("librespot-login"));
+        QTRY_VERIFY(rig.session.isConnected());
+
+        Playlist mine;
+        mine.id = QStringLiteral("mine");
+        mine.uri = QStringLiteral("spotify:playlist:mine");
+        mine.name = QStringLiteral("Mine");
+        mine.ownerId = QStringLiteral("me");
+        const auto page = library.page();
+        library.playPlaylist(mine);
+        QCOMPARE(library.startingPlaylistId(), mine.id);
+        QTRY_COMPARE(player.currentSong().name, QStringLiteral("First"));
+        QCOMPARE(library.startingPlaylistId(), QString());
+        QCOMPARE(library.page(), page);
+
+        Playlist empty = mine;
+        empty.id = QStringLiteral("empty");
+        empty.uri = QStringLiteral("spotify:playlist:empty");
+        empty.name = QStringLiteral("Empty");
+        library.playPlaylist(empty);
+        QTRY_COMPARE(rig.errors.message(), QStringLiteral("There are no songs in “Empty” yet."));
+        QCOMPARE(player.currentSong().name, QStringLiteral("First"));
+        QCOMPARE(library.startingPlaylistId(), QString());
+    }
+
+    void songsAreFoundForAPlaylist()
+    {
+        Rig rig;
+        QTemporaryDir directory;
+        Settings settings(directory.filePath(QStringLiteral("swiftify.conf")));
+        LibraryStore library(&rig.session, &settings, &rig.errors);
+        const auto names = [&library] {
+            QStringList result;
+            for (const Song &song : library.foundSongs()->songs()) {
+                result << song.name;
+            }
+            return result;
+        };
+        rig.accounts.api.insert(QStringLiteral("/v1/me"), R"({"id":"me","display_name":"Me"})");
+        rig.accounts.api.insert(QStringLiteral("/v1/playlists/mine/items"),
+                                R"({"items":[{"item":{"type":"track","uri":"spotify:track:a","name":"Held"}}]})");
+        rig.accounts.api.insert(QStringLiteral("/v1/search"),
+                                R"({"tracks":{"items":[{"type":"track","uri":"spotify:track:s","name":"Searched"}]}})");
+        rig.storeLibrary(rig.accounts.login(), QStringLiteral("access"), 60);
+        rig.storePlayback(rig.accounts.login(), QStringLiteral("librespot-login"));
+        rig.session.restoreSavedSessions();
+        QTRY_COMPARE(library.profileId(), QStringLiteral("me"));
+        settle();
+        const auto connect = rig.core.take(QStringLiteral("connectStored"));
+        QVERIFY(connect);
+        connect->succeed(QStringLiteral("librespot-login"));
+        QTRY_VERIFY(rig.session.isConnected());
+
+        Playlist mine;
+        mine.id = QStringLiteral("mine");
+        mine.uri = QStringLiteral("spotify:playlist:mine");
+        mine.ownerId = QStringLiteral("me");
+        library.selectPlaylist(mine);
+        QTRY_COMPARE(library.playlistSongs()->count(), 1);
+
+        library.suggestSongs();
+        settle();
+        const auto asked = rig.core.take(QStringLiteral("suggestions"));
+        QVERIFY(asked);
+        QCOMPARE(asked->argument, QStringLiteral("spotify:playlist:mine spotify:track:a|"));
+        QVERIFY(library.isFindingSongs());
+        asked->succeed(QStringLiteral(
+            R"({"tracks":[{"type":"track","uri":"spotify:track:a","name":"Held"},)"
+            R"({"type":"track","uri":"spotify:track:n","name":"New"}]})"));
+        QTRY_COMPARE(names(), QStringList {QStringLiteral("New")});
+        QVERIFY(!library.isFindingSongs());
+
+        library.setSongFinderQuery(QStringLiteral("sear"));
+        QVERIFY(names().isEmpty());
+        QTRY_COMPARE(names(), QStringList {QStringLiteral("Searched")});
+        library.setSongFinderQuery({});
+        QCOMPARE(names(), QStringList {QStringLiteral("New")});
+        QVERIFY(!rig.core.take(QStringLiteral("suggestions")));
+
+        library.suggestSongs();
+        settle();
+        const auto more = rig.core.take(QStringLiteral("suggestions"));
+        QVERIFY(more);
+        QVERIFY(more->argument.endsWith(QStringLiteral("|spotify:track:n")));
+        more->fail(QStringLiteral("no suggestions"));
+        QTRY_VERIFY(!library.isFindingSongs());
+        QVERIFY(names().isEmpty());
+        QCOMPARE(rig.errors.message(), QString());
+
+        QSignalSpy added(&library, &LibraryStore::songAddFinished);
+        Song song;
+        song.uri = QStringLiteral("spotify:track:n");
+        song.name = QStringLiteral("New");
+        QVERIFY(!library.playlistHolds(song.uri));
+        library.addToPlaylist(song, mine);
+        QTRY_COMPARE(added.size(), 1);
+        QCOMPARE(added.first().at(0).toString(), song.uri);
+        QVERIFY(added.first().at(2).toBool());
+        QTRY_VERIFY(library.playlistHolds(song.uri));
+
+        rig.accounts.api.remove(QStringLiteral("/v1/playlists/mine/items"));
+        song.uri = QStringLiteral("spotify:track:x");
+        library.addToPlaylist(song, mine);
+        QTRY_COMPARE(added.size(), 2);
+        QVERIFY(!added.last().at(2).toBool());
+        QVERIFY(!library.playlistHolds(song.uri));
+    }
+
+    void anyArtistOfASongOrAnAlbumOpens()
+    {
+        Rig rig;
+        QTemporaryDir directory;
+        Settings settings(directory.filePath(QStringLiteral("swiftify.conf")));
+        LibraryStore library(&rig.session, &settings, &rig.errors);
+        const Artist first {QStringLiteral("one"), QStringLiteral("One"), {}, QStringLiteral("spotify:artist:one")};
+        const Artist second {QStringLiteral("two"), QStringLiteral("Two"), {}, QStringLiteral("spotify:artist:two")};
+        Song song;
+        song.uri = QStringLiteral("spotify:track:a");
+        song.artists = QStringLiteral("One, Two");
+        song.artistItems = {first, second};
+        QCOMPARE(song.artistLinks(), (QStringList {QStringLiteral("One"), QStringLiteral("Two")}));
+        library.goToArtist(song, 1);
+        QTRY_COMPARE(library.currentArtist().id, second.id);
+
+        Album album;
+        album.id = QStringLiteral("both");
+        album.artists = song.artists;
+        album.artistItems = song.artistItems;
+        library.goToAlbumArtist(album, 0);
+        QTRY_COMPARE(library.currentArtist().id, first.id);
+
+        song.artists = QStringLiteral("One, Two, Three");
+        QCOMPARE(song.artistLinks(), QStringList {song.artists});
+        song.uri = QStringLiteral("file:///music/a.flac");
+        QVERIFY(song.artistLinks().isEmpty());
+    }
+
+    void anArtistOpenedFromASongGetsTheirPicture()
+    {
+        Rig rig;
+        QTemporaryDir directory;
+        Settings settings(directory.filePath(QStringLiteral("swiftify.conf")));
+        LibraryStore library(&rig.session, &settings, &rig.errors);
+        const QUrl picture(QStringLiteral("https://img.test/sade"));
+        const auto asked = [&] {
+            return std::count_if(rig.accounts.apiCalls.cbegin(), rig.accounts.apiCalls.cend(), [](const QString &call) {
+                return call.contains(QStringLiteral("/v1/artists/sade")) && !call.contains(QStringLiteral("albums"));
+            });
+        };
+        rig.accounts.api.insert(QStringLiteral("/v1/me"), R"({"id":"me","display_name":"Me"})");
+        rig.accounts.api.insert(QStringLiteral("/v1/artists/sade/albums"), R"({"items":[]})");
+        rig.accounts.api.insert(QStringLiteral("/v1/artists/sade"),
+                                R"({"id":"sade","uri":"spotify:artist:sade","name":"Sade",)"
+                                R"("images":[{"url":"https:\/\/img.test/sade","width":640}]})");
+        rig.storeLibrary(rig.accounts.login(), QStringLiteral("access"), 60);
+        rig.session.restoreSavedSessions();
+        QTRY_COMPARE(library.profileId(), QStringLiteral("me"));
+
+        Song song;
+        song.uri = QStringLiteral("spotify:track:a");
+        song.artists = QStringLiteral("Sade");
+        song.artistItems = {Artist {QStringLiteral("sade"), QStringLiteral("Sade"), {}, QStringLiteral("spotify:artist:sade")}};
+        QSignalSpy moved(&library, &LibraryStore::destinationChanged);
+        library.goToArtist(song);
+        QTRY_COMPARE(library.currentArtist().artworkUrl, picture);
+        QCOMPARE(moved.size(), 1);
+        QCOMPARE(asked(), 1);
+
+        library.showSearch();
+        library.goToArtist(song);
+        QTRY_COMPARE(library.currentArtist().id, QStringLiteral("sade"));
+        QCOMPARE(library.currentArtist().artworkUrl, picture);
+        settle();
+        QCOMPARE(asked(), 1);
+        QCOMPARE(rig.errors.message(), QString());
+    }
+
+    void aPlaylistEndsWithSuggestedSongs()
+    {
+        LibraryRig rig;
+        LibraryStore &library = rig.library;
+        const auto names = [&library] {
+            QStringList result;
+            for (const Song &song : library.suggestedSongs()->songs()) {
+                result << song.name;
+            }
+            return result.join(u' ');
+        };
+        const auto answer = [](const QStringList &ids) {
+            QStringList tracks;
+            for (const QString &id : ids) {
+                tracks << QStringLiteral(R"({"type":"track","uri":"spotify:track:%1","name":"%1"})").arg(id);
+            }
+            return QStringLiteral(R"({"tracks":[%1]})").arg(tracks.join(u','));
+        };
+        const auto asked = [&rig] {
+            settle();
+            return rig.core.take(QStringLiteral("suggestions"));
+        };
+        rig.accounts.api.insert(QStringLiteral("/v1/me"), R"({"id":"me","display_name":"Me"})");
+        for (const char *id : {"mine", "other"}) {
+            rig.accounts.api.insert(QStringLiteral("/v1/playlists/%1/items").arg(QLatin1StringView(id)),
+                                    R"({"items":[{"item":{"type":"track","uri":"spotify:track:a","name":"a"}}]})");
+        }
+        rig.storeLibrary(rig.accounts.login(), QStringLiteral("access"), 60);
+        rig.storePlayback(rig.accounts.login(), QStringLiteral("librespot-login"));
+        rig.session.restoreSavedSessions();
+        QTRY_COMPARE(library.profileId(), QStringLiteral("me"));
+        settle();
+        const auto connect = rig.core.take(QStringLiteral("connectStored"));
+        QVERIFY(connect);
+        connect->succeed(QStringLiteral("librespot-login"));
+        QTRY_VERIFY(rig.session.isConnected());
+
+        const auto playlist = [](const QString &id) {
+            Playlist result;
+            result.id = id;
+            result.uri = QStringLiteral("spotify:playlist:") + id;
+            result.ownerId = QStringLiteral("me");
+            return result;
+        };
+        const auto add = [&library, &playlist](const QString &id) {
+            Song song;
+            song.uri = QStringLiteral("spotify:track:") + id;
+            song.name = id;
+            library.addToPlaylist(song, playlist(QStringLiteral("mine")));
+        };
+        library.selectPlaylist(playlist(QStringLiteral("mine")));
+        QTRY_COMPARE(library.playlistSongs()->count(), 1);
+
+        library.loadSuggestedSongs();
+        const auto first = asked();
+        QVERIFY(first);
+        QCOMPARE(first->argument, QStringLiteral("spotify:playlist:mine spotify:track:a|"));
+        QVERIFY(library.isSuggestingSongs());
+        library.loadSuggestedSongs();
+        QVERIFY(!asked());
+        first->succeed(answer({"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"}));
+        QTRY_COMPARE(names(), QStringLiteral("b c d e f"));
+        QVERIFY(!library.isSuggestingSongs());
+        library.loadSuggestedSongs();
+        QVERIFY(!asked());
+
+        add(QStringLiteral("c"));
+        QTRY_COMPARE(names(), QStringLiteral("b g d e f"));
+        QVERIFY(library.playlistHolds(QStringLiteral("spotify:track:c")));
+
+        library.refreshSuggestedSongs();
+        QCOMPARE(names(), QStringLiteral("h i j k l"));
+        QVERIFY(!asked());
+        library.refreshSuggestedSongs();
+        const auto more = asked();
+        QVERIFY(more);
+        QVERIFY(more->argument.endsWith(QStringLiteral("|spotify:track:b spotify:track:c spotify:track:d spotify:track:e "
+                                                       "spotify:track:f spotify:track:g spotify:track:h spotify:track:i "
+                                                       "spotify:track:j spotify:track:k spotify:track:l")));
+        QCOMPARE(names(), QStringLiteral("h i j k l"));
+        more->succeed(answer({"n", "o", "p", "q", "r"}));
+        QTRY_COMPARE(names(), QStringLiteral("n o p q r"));
+
+        library.refreshSuggestedSongs();
+        const auto none = asked();
+        QVERIFY(none);
+        none->fail(QStringLiteral("no suggestions"));
+        QTRY_VERIFY(!library.isSuggestingSongs());
+        QCOMPARE(names(), QStringLiteral("n o p q r"));
+        QCOMPARE(rig.errors.message(), QString());
+
+        library.showHome();
+        library.selectPlaylist(playlist(QStringLiteral("mine")));
+        QCOMPARE(names(), QStringLiteral("n o p q r"));
+        library.refreshSuggestedSongs();
+        const auto late = asked();
+        QVERIFY(late);
+        library.selectPlaylist(playlist(QStringLiteral("other")));
+        QCOMPARE(names(), QString());
+        QVERIFY(!library.isSuggestingSongs());
+        late->succeed(answer({"s", "t"}));
+        settle();
+        QCOMPARE(names(), QString());
+    }
+
+    void spotifyIsNotToldOfFilesInItsPlaylist()
+    {
+        Rig rig;
+        QTemporaryDir directory;
+        Settings settings(directory.filePath(QStringLiteral("swiftify.conf")));
+        LibraryStore library(&rig.session, &settings, &rig.errors);
+        LocalLibrary files(&settings, nullptr, directory.path());
+        library.attachLocalFiles(&files);
+        PlaybackController player(&rig.core, &rig.session, &settings, &rig.errors);
+        library.attachPlayer(&player);
+        const auto shown = [&library] {
+            QStringList names;
+            for (const Song &song : library.playlistSongs()->songs()) {
+                names << song.name;
+            }
+            return names.join(u' ');
+        };
+        const auto edits = [&rig] {
+            return rig.accounts.apiCalls.filter(QRegularExpression(QStringLiteral("^(PUT|POST|DELETE) "))).size();
+        };
+        rig.accounts.api.insert(QStringLiteral("/v1/me"), R"({"id":"me","display_name":"Me"})");
+        rig.accounts.api.insert(QStringLiteral("/v1/playlists/mine/items"),
+                                R"({"items":[{"item":{"type":"track","uri":"spotify:track:a","name":"a"}},)"
+                                R"({"item":{"type":"track","uri":"spotify:track:b","name":"b"}},)"
+                                R"({"item":{"type":"track","uri":"spotify:track:c","name":"c"}}]})");
+        rig.storeLibrary(rig.accounts.login(), QStringLiteral("access"), 60);
+        rig.session.restoreSavedSessions();
+        QTRY_COMPARE(library.profileId(), QStringLiteral("me"));
+
+        Playlist mine;
+        mine.id = QStringLiteral("mine");
+        mine.uri = QStringLiteral("spotify:playlist:mine");
+        mine.name = QStringLiteral("Mine");
+        mine.ownerId = QStringLiteral("me");
+        library.selectPlaylist(mine);
+        QTRY_COMPARE(shown(), QStringLiteral("a b c"));
+        const qsizetype before = edits();
+
+        QFile track(directory.filePath(QStringLiteral("file.wav")));
+        QVERIFY(track.open(QIODevice::WriteOnly) && track.write(silentWav()) > 0);
+        track.close();
+        Song file;
+        file.uri = QUrl::fromLocalFile(track.fileName()).toString();
+        library.addToPlaylist(file, mine);
+        QTRY_COMPARE(shown(), QStringLiteral("a b c file"));
+        library.moveSongs(3, 1, 1);
+        QCOMPARE(shown(), QStringLiteral("a file b c"));
+        settle();
+        QCOMPARE(edits(), before);
+
+        library.moveSongs(0, 1, 2);
+        QCOMPARE(shown(), QStringLiteral("file a b c"));
+        settle();
+        QCOMPARE(edits(), before);
+
+        library.moveSongs(1, 1, 4);
+        QCOMPARE(shown(), QStringLiteral("file b c a"));
+        QTRY_COMPARE(edits(), before + 1);
+        QCOMPARE(rig.accounts.apiBodies.last(), QByteArray(R"({"insert_before":3,"range_length":1,"range_start":0})"));
+
+        library.showHome();
+        rig.accounts.api.insert(QStringLiteral("/v1/playlists/mine/items"),
+                                R"({"items":[{"item":{"type":"track","uri":"spotify:track:b","name":"b"}}]})");
+        library.playPlaylist(mine);
+        QTRY_VERIFY(player.currentSong().isLocalFile());
+        library.selectPlaylist(mine);
+        QTRY_COMPARE(shown(), QStringLiteral("file b"));
+
+        const qsizetype after = edits();
+        library.removeFromSelectedPlaylist(library.playlistSongs()->songs().first());
+        QTRY_COMPARE(shown(), QStringLiteral("b"));
+        settle();
+        QCOMPARE(edits(), after);
         QCOMPARE(rig.errors.message(), QString());
     }
 

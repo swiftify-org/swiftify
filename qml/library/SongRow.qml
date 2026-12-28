@@ -33,6 +33,7 @@ T.AbstractButton {
     property bool showsNumber: true
     property bool fromSearch: false
     property bool allowsPlaylistRemoval: false
+    property Component extraButton
 
     readonly property bool isCurrent: Player.hasSong && Player.currentSong.instanceId === song.instanceId
     readonly property bool saved: Library.savedRevision >= 0 && Library.isSaved(song.uri)
@@ -230,11 +231,23 @@ T.AbstractButton {
             }
 
             StyledText {
+                id: artists
                 width: parent.width
                 text: Format.joined([root.song.artists, root.song.albumName], " — ")
                 elide: Text.ElideRight
                 font.pixelSize: Appearance.fontSize.smaller
                 color: Appearance.colors.onSurfaceVariant
+
+                Loader {
+                    anchors.fill: parent
+                    active: root.hovered
+                    sourceComponent: ArtistLinks {
+                        names: root.song.artistLinks
+                        font: artists.font
+                        color: artists.color
+                        onChosen: (index) => UiState.goToArtist(root.song, index)
+                    }
+                }
             }
         }
 
@@ -321,6 +334,12 @@ T.AbstractButton {
                 tooltip: root.saved ? qsTr("Remove from Favourite Songs") : qsTr("Add to Favourite Songs")
             }
 
+            Loader {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: active
+                active: root.extraButton !== null
+                sourceComponent: root.extraButton
+            }
         }
     }
 
