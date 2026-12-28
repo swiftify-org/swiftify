@@ -46,7 +46,7 @@
 
 namespace swiftify {
 
-Q_LOGGING_CATEGORY(lcLocal, "swiftify.local")
+Q_LOGGING_CATEGORY(lcLocal, "swiftify.local", QtInfoMsg)
 
 namespace {
 

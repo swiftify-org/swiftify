@@ -28,7 +28,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <objc/message.h>
 
-Q_LOGGING_CATEGORY(lcMacWindow, "swiftify.window")
+Q_LOGGING_CATEGORY(lcMacWindow, "swiftify.window", QtInfoMsg)
 
 /// a window's colour space, as its qt view reports it: whatever the window's
 /// own is, with that one's profile kept until the window changes colour
