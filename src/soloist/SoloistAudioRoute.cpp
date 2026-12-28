@@ -214,7 +214,7 @@ bool SoloistAudioRoute::start()
         // swiftify's 44.1kHz output, then need no resampling on the way
         const QByteArray arguments = QByteArrayLiteral("sink_name=") + kSinkName + QByteArrayLiteral(" rate=")
             + QByteArray::number(m_rate)
-            + QByteArrayLiteral(" channels=2 sink_properties=device.description=\"Swiftify (Soloist)\"");
+            + QByteArrayLiteral(" channels=2 sink_properties='device.description=\"Swiftify (Soloist)\"'");
         const bool ok = run(pa_context_load_module(m_context, "module-null-sink", arguments.constData(),
                                                    [](pa_context *, uint32_t index, void *data) {
             auto *reply = static_cast<Reply *>(data);
