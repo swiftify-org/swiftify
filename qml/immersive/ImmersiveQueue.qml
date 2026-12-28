@@ -134,7 +134,7 @@ Item {
         // from taking clicks meant for the top bar
         clip: true
 
-        OverscrollStretch { target: list }
+        OverscrollBounce { target: list }
 
         layer.enabled: true
         layer.textureSize: Qt.size(Math.ceil(width * (Settings.zoom > 0 ? Settings.zoom : 1) * (Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1)),

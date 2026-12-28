@@ -22,8 +22,8 @@ import QtQuick.Dialogs
 import Swiftify
 
 // the system's own pickers for music to add to Local Files: a folder,
-// searched all the way down, or a few files. given a playlist made here,
-// what is picked is copied into it instead
+// searched all the way down, or a few files. given a playlist, what is
+// picked is copied into it instead
 Item {
     id: root
 

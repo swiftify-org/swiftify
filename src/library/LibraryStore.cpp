@@ -32,6 +32,7 @@
 #include <QJsonDocument>
 #include <QLoggingCategory>
 #include <QQmlEngine>
+#include <QRandomGenerator>
 #include <QCoroTimer>
 
 #include <algorithm>
@@ -52,6 +53,9 @@ const QString kSavedSongsCacheKey = QStringLiteral("saved-songs");
 const QString kCatchphrase = QStringLiteral("i mean i guess bro");
 const QString kReconnectToEdit = QStringLiteral("Reconnect your library once to create and edit playlists.");
 constexpr int kSearchHistoryLimit = 20;
+constexpr int kSuggestionsShown = 10;
+constexpr int kSuggestedSongs = 5;
+constexpr int kSuggestionSeeds = 3;
 
 /// a playlist made on this computer (LocalLibrary)
 bool isLocalId(const QString &id)
@@ -148,6 +152,8 @@ LibraryStore::LibraryStore(SpotifySession *session, Settings *settings, ErrorCen
     , m_searchPlaylists(new PlaylistListModel(this))
     , m_searchHistory(new SongListModel(this))
     , m_searchHistoryPreview(new SongListModel(this))
+    , m_foundSongs(new SongListModel(this))
+    , m_suggestedSongs(new SongListModel(this))
 {
     if (!s_instance) {
         s_instance = this;
@@ -174,7 +180,11 @@ LibraryStore::~LibraryStore()
 {
     m_songLoad.cancel();
     m_artistLoad.cancel();
+    m_artistPicture.cancel();
     m_search.cancel();
+    m_playlistStart.cancel();
+    m_songFinder.cancel();
+    m_suggestedSongsLoad.cancel();
     if (s_instance == this) {
         s_instance = nullptr;
     }
@@ -193,7 +203,12 @@ LibraryStore *LibraryStore::create(QQmlEngine *, QJSEngine *)
 
 void LibraryStore::attachPlayer(PlaybackController *player)
 {
+    m_player = player;
     connect(player, &PlaybackController::playedFromSearch, this, &LibraryStore::recordSearchPlayback);
+    connect(player, &PlaybackController::playbackChosen, this, [this] {
+        m_playlistStart.cancel();
+        setStartingPlaylist({});
+    });
 }
 
 void LibraryStore::attachLocalFiles(LocalLibrary *localFiles)
@@ -209,14 +224,28 @@ void LibraryStore::attachLocalFiles(LocalLibrary *localFiles)
 void LibraryStore::refreshLocalPlaylist()
 {
     const QString id = selectedPlaylistId();
-    if (!isLocalId(id) || !m_localFiles) {
+    if (id.isEmpty() || !m_localFiles || m_loadingSongs) {
         return;
     }
-    // its name, cover or count may be what changed
-    emit selectedPlaylistChanged();
-    const QList<Song> next = m_localFiles->songsOf(id);
+    if (isLocalId(id)) {
+        // its name, cover or count may be what changed
+        emit selectedPlaylistChanged();
+    }
+    const QList<Song> next = isLocalId(id) ? m_localFiles->songsOf(id) : withFiles(id, m_songs);
     if (!sameSongs(next, m_songs)) {
         setSongs(keepingInstances(m_songs, next));
+    }
+}
+
+QList<Song> LibraryStore::withFiles(const QString &playlistId, const QList<Song> &songs) const
+{
+    return m_localFiles ? m_localFiles->withFiles(playlistId, songs) : songs;
+}
+
+void LibraryStore::placeFiles(const QString &playlistId, const QList<Song> &songs)
+{
+    if (m_localFiles) {
+        m_localFiles->placeFiles(playlistId, songs);
     }
 }
 
@@ -330,6 +359,7 @@ void LibraryStore::setSongs(const QList<Song> &songs)
     }
     m_playlistSongs->setSongs(songs);
     refreshDisplayedSongs();
+    replaceAddedSuggestions();
 }
 
 static QString normalizeSearchText(const QString &text)
@@ -549,7 +579,12 @@ void LibraryStore::navigate(const Destination &destination)
     if (record && !(previous == destination) && (m_history.isEmpty() || !(m_history.last() == previous))) {
         m_history.append(previous);
     }
+    if (destination.page == Page::Playlist && destination.playlistId != m_suggestedFor) {
+        clearSuggestedSongs();
+        m_suggestedFor = destination.playlistId;
+    }
     emit destinationChanged();
+    emit currentArtistChanged();
     emit selectedPlaylistChanged();
     emit playlistViewChanged();
 }
@@ -598,6 +633,7 @@ void LibraryStore::cancelDetailLoads()
 {
     m_songLoad.cancel();
     m_artistLoad.cancel();
+    m_artistPicture.cancel();
     setLoading(m_loadingSongs, false);
     setLoading(m_loadingArtist, false);
 }
@@ -709,7 +745,7 @@ void LibraryStore::selectPlaylist(const Playlist &playlist)
         setSongs(keepingInstances(openedSongs, m_localFiles ? m_localFiles->songsOf(playlist.id) : QList<Song> {}));
         return;
     }
-    setSongs(openedSongs);
+    setSongs(keepingInstances(openedSongs, withFiles(playlist.id, openedSongs)));
     if (!m_session->hasLibraryToken()) {
         return;
     }
@@ -717,27 +753,30 @@ void LibraryStore::selectPlaylist(const Playlist &playlist)
     detach(runPlaylistLoad(playlist, m_songLoad.renew()));
 }
 
+QCoro::Task<QList<Song>> LibraryStore::fetchPlaylistSongs(Playlist playlist, CancelToken token)
+{
+    if (playlist.canModify(m_profile.id)) {
+        co_return co_await m_session->withLibraryAccessToken<QList<Song>>(
+            [this, id = playlist.id](QString accessToken) { return m_session->webApi().playlistSongs(id, accessToken); });
+    }
+    co_await m_session->ensureFreshPlaybackConnection();
+    throwIfCancelled(token);
+    co_return songsFromItems(co_await m_session->core()->playlistJson(playlist.uri));
+}
+
 QCoro::Task<> LibraryStore::runPlaylistLoad(Playlist playlist, CancelToken token)
 {
     const Destination target {Page::Playlist, playlist.id};
     try {
-        QList<Song> loaded;
-        if (playlist.canModify(m_profile.id)) {
-            loaded = co_await m_session->withLibraryAccessToken<QList<Song>>(
-                [this, id = playlist.id](QString accessToken) { return m_session->webApi().playlistSongs(id, accessToken); });
-        } else {
-            // the web api only gives the name and cover of a playlist someone
-            // else made, the session still reads its songs
-            co_await m_session->ensureFreshPlaybackConnection();
-            throwIfCancelled(token);
-            loaded = songsFromItems(co_await m_session->core()->playlistJson(playlist.uri));
-        }
+        QList<Song> loaded = co_await fetchPlaylistSongs(playlist, token);
         throwIfCancelled(token);
         m_songListCache.save(playlist.id, loaded);
         if (!(m_destination == target)) {
             co_return;
         }
-        setSongs(loaded);
+        loaded = keepingInstances(m_songs, loaded);
+        setSongs(keepingInstances(m_songs, withFiles(playlist.id, loaded)));
+        placeFiles(playlist.id, m_songs);
         setLoading(m_loadingSongs, false);
         m_songLoad.finish(token);
         co_await loadSavedStatuses(loaded);
@@ -749,6 +788,61 @@ QCoro::Task<> LibraryStore::runPlaylistLoad(Playlist playlist, CancelToken token
         }
     }
     m_songLoad.finish(token);
+}
+
+void LibraryStore::setStartingPlaylist(const QString &id)
+{
+    if (m_startingPlaylistId != id) {
+        m_startingPlaylistId = id;
+        emit loadingChanged();
+    }
+}
+
+void LibraryStore::playPlaylist(const Playlist &playlist)
+{
+    if (!m_player || !playlist.isValid()) {
+        return;
+    }
+    if (selectedPlaylistId() == playlist.id && !m_loadingSongs && !m_songs.isEmpty()) {
+        m_player->playInOrder(m_songs);
+        return;
+    }
+    detach(runPlaylistStart(playlist, m_playlistStart.renew()));
+}
+
+QCoro::Task<> LibraryStore::runPlaylistStart(Playlist playlist, CancelToken token)
+{
+    setStartingPlaylist(playlist.id);
+    try {
+        QList<Song> songs;
+        if (playlist.isLocal()) {
+            songs = m_localFiles ? m_localFiles->songsOf(playlist.id) : QList<Song> {};
+        } else {
+            songs = co_await fetchPlaylistSongs(playlist, token);
+            throwIfCancelled(token);
+            m_songListCache.save(playlist.id, songs);
+            songs = withFiles(playlist.id, songs);
+        }
+        m_playlistStart.finish(token);
+        setStartingPlaylist({});
+        m_openedPlaylists.insert(playlist.id, songs);
+        if (songs.isEmpty()) {
+            m_errors->show(QStringLiteral("There are no songs in “%1” yet.").arg(playlist.name));
+        } else {
+            m_player->playInOrder(songs);
+        }
+    } catch (const Cancelled &) {
+        if (!isCancelled(token)) {
+            m_playlistStart.finish(token);
+            setStartingPlaylist({});
+        }
+    } catch (const SpotifyError &error) {
+        if (!isCancelled(token)) {
+            m_playlistStart.finish(token);
+            setStartingPlaylist({});
+            reportError(QStringLiteral("Playing \"%1\"").arg(playlist.name), error.message());
+        }
+    }
 }
 
 void LibraryStore::selectAlbum(const Album &album)
@@ -789,9 +883,13 @@ QCoro::Task<> LibraryStore::runAlbumLoad(Album album, CancelToken token)
     m_songLoad.finish(token);
 }
 
-void LibraryStore::selectArtist(const Artist &artist)
+void LibraryStore::selectArtist(const Artist &chosen)
 {
     cancelDetailLoads();
+    Artist artist = chosen;
+    if (const QUrl *picture = artist.artworkUrl.isEmpty() ? m_artistPictures.find(artist.id) : nullptr) {
+        artist.artworkUrl = *picture;
+    }
     const ArtistDetail *opened = m_openedArtists.find(artist.id);
     navigate({Page::Artist, {}, {}, artist});
     m_artistAlbums->setItems(opened ? opened->albums : QList<Album> {});
@@ -802,6 +900,31 @@ void LibraryStore::selectArtist(const Artist &artist)
     }
     setLoading(m_loadingArtist, opened == nullptr);
     detach(runArtistLoad(artist, m_artistLoad.renew()));
+    if (artist.artworkUrl.isEmpty()) {
+        detach(runArtistPicture(artist, m_artistPicture.renew()));
+    }
+}
+
+QCoro::Task<> LibraryStore::runArtistPicture(Artist artist, CancelToken token)
+{
+    try {
+        const Artist found = co_await m_session->withLibraryAccessToken<Artist>(
+            [this, id = artist.id](QString accessToken) { return m_session->webApi().artist(id, accessToken); });
+        throwIfCancelled(token);
+        if (!found.artworkUrl.isEmpty()) {
+            m_artistPictures.insert(artist.id, found.artworkUrl);
+            m_destination.artist.artworkUrl = found.artworkUrl;
+            emit currentArtistChanged();
+        }
+    } catch (const Cancelled &) {
+        co_return;
+    } catch (const SpotifyError &error) {
+        if (isCancelled(token)) {
+            co_return;
+        }
+        qCWarning(lcLibrary).noquote() << "loading the picture of" << artist.name << ':' << error.message();
+    }
+    m_artistPicture.finish(token);
 }
 
 QCoro::Task<> LibraryStore::runArtistLoad(Artist artist, CancelToken token)
@@ -853,15 +976,41 @@ QCoro::Task<> LibraryStore::runArtistLoad(Artist artist, CancelToken token)
 
 void LibraryStore::goToAlbum(const Song &song)
 {
-    detach(runSongNavigation(song, true));
+    detach(runSongNavigation(song, true, 0));
 }
 
-void LibraryStore::goToArtist(const Song &song)
+void LibraryStore::goToArtist(const Song &song, int index)
 {
-    detach(runSongNavigation(song, false));
+    detach(runSongNavigation(song, false, index));
 }
 
-QCoro::Task<> LibraryStore::runSongNavigation(Song song, bool toAlbum)
+void LibraryStore::goToAlbumArtist(const Album &album, int index)
+{
+    const Artist artist = album.artistItems.value(index);
+    if (artist.isValid()) {
+        selectArtist(artist);
+    } else {
+        detach(runAlbumArtistNavigation(album));
+    }
+}
+
+QCoro::Task<> LibraryStore::runAlbumArtistNavigation(Album album)
+{
+    try {
+        const Album resolved = co_await m_session->withLibraryAccessToken<Album>(
+            [this, id = album.id](QString accessToken) { return m_session->webApi().album(id, accessToken); });
+        const Artist artist = resolved.artistItems.value(0);
+        if (!artist.isValid()) {
+            throw SpotifyError::invalidData(QStringLiteral("Spotify did not return an artist for this album."));
+        }
+        selectArtist(artist);
+    } catch (const Cancelled &) {
+    } catch (const SpotifyError &error) {
+        reportError(QStringLiteral("Opening artist for %1").arg(album.uri), error.message());
+    }
+}
+
+QCoro::Task<> LibraryStore::runSongNavigation(Song song, bool toAlbum, int artistIndex)
 {
     try {
         if (toAlbum) {
@@ -876,7 +1025,7 @@ QCoro::Task<> LibraryStore::runSongNavigation(Song song, bool toAlbum)
             }
             selectAlbum(album);
         } else {
-            Artist artist = song.primaryArtist();
+            Artist artist = song.artistItems.value(artistIndex);
             if (!artist.isValid()) {
                 const Song resolved = co_await m_session->withLibraryAccessToken<Song>(
                     [this, id = song.spotifyId()](QString accessToken) { return m_session->webApi().song(id, accessToken); });
@@ -1018,6 +1167,221 @@ QCoro::Task<> LibraryStore::runSearch(QString query, CancelToken token)
         }
     }
     m_search.finish(token);
+}
+
+bool LibraryStore::playlistHolds(const QString &uri) const
+{
+    return std::any_of(m_songs.begin(), m_songs.end(), [&](const Song &song) { return song.uri == uri; });
+}
+
+QStringList LibraryStore::suggestionSources() const
+{
+    const auto tracksOf = [](const QList<Song> &songs) {
+        QStringList uris;
+        for (const Song &song : songs) {
+            if (song.uri.startsWith(QLatin1StringView("spotify:track:"))) {
+                uris.append(song.uri);
+            }
+        }
+        return uris;
+    };
+    QStringList seeds = tracksOf(m_songs);
+    const bool fromPlaylist = !seeds.isEmpty();
+    if (!fromPlaylist) {
+        seeds = tracksOf(m_recentlyPlayed->songs());
+    }
+    std::shuffle(seeds.begin(), seeds.end(), *QRandomGenerator::global());
+    QStringList sources = seeds.mid(0, kSuggestionSeeds);
+    if (fromPlaylist) {
+        sources.prepend(selectedPlaylist().uri);
+    }
+    return sources;
+}
+
+QCoro::Task<QList<Song>> LibraryStore::fetchSuggestions(QStringList sources, QStringList seen, CancelToken token)
+{
+    QList<Song> found;
+    try {
+        co_await m_session->ensureFreshPlaybackConnection();
+        throwIfCancelled(token);
+        found = songsFromTopTracks(co_await m_session->core()->suggestedTracksJson(sources, seen));
+    } catch (const SpotifyError &error) {
+        qCWarning(lcLibrary).noquote() << "suggesting songs:" << error.message();
+    }
+    throwIfCancelled(token);
+    co_return found;
+}
+
+QList<Song> LibraryStore::takeSuggestions(Suggestions &suggestions, int count) const
+{
+    QList<Song> taken;
+    while (!suggestions.next.isEmpty() && taken.size() < count) {
+        const Song song = suggestions.next.takeFirst();
+        if (song.isPlayable && !playlistHolds(song.uri)) {
+            taken.append(song);
+            suggestions.seen.append(song.uri);
+        }
+    }
+    return taken;
+}
+
+void LibraryStore::suggestSongs()
+{
+    const QStringList sources = m_finderSuggestions.next.isEmpty() ? suggestionSources() : QStringList {};
+    if (sources.isEmpty()) {
+        showSuggestions();
+        return;
+    }
+    detach(runSuggestions(sources, m_songFinder.renew()));
+}
+
+QCoro::Task<> LibraryStore::runSuggestions(QStringList sources, CancelToken token)
+{
+    setLoading(m_findingSongs, true);
+    QList<Song> found;
+    try {
+        found = co_await fetchSuggestions(sources, m_finderSuggestions.seen, token);
+    } catch (const Cancelled &) {
+        if (isCancelled(token)) {
+            co_return;
+        }
+    }
+    m_songFinder.finish(token);
+    m_finderSuggestions.next = found;
+    showSuggestions();
+    setLoading(m_findingSongs, false);
+}
+
+void LibraryStore::showSuggestions()
+{
+    m_shownSuggestions = takeSuggestions(m_finderSuggestions, kSuggestionsShown);
+    m_foundSongs->setSongs(m_shownSuggestions);
+}
+
+void LibraryStore::loadSuggestedSongs()
+{
+    if (m_suggestedSongs->count() == 0 && !m_suggestingSongs) {
+        refreshSuggestedSongs();
+    }
+}
+
+void LibraryStore::refreshSuggestedSongs()
+{
+    if (m_pageSuggestions.next.size() >= kSuggestedSongs) {
+        m_suggestedSongs->setSongs(takeSuggestions(m_pageSuggestions, kSuggestedSongs));
+        return;
+    }
+    const QStringList sources = suggestionSources();
+    if (!sources.isEmpty()) {
+        detach(runSuggestedSongs(sources, m_suggestedSongsLoad.renew()));
+    }
+}
+
+QCoro::Task<> LibraryStore::runSuggestedSongs(QStringList sources, CancelToken token)
+{
+    setLoading(m_suggestingSongs, true);
+    QList<Song> found;
+    try {
+        found = co_await fetchSuggestions(sources, m_pageSuggestions.seen, token);
+    } catch (const Cancelled &) {
+        if (isCancelled(token)) {
+            co_return;
+        }
+    }
+    m_suggestedSongsLoad.finish(token);
+    if (!found.isEmpty()) {
+        m_pageSuggestions.next = found;
+    }
+    if (const QList<Song> next = takeSuggestions(m_pageSuggestions, kSuggestedSongs); !next.isEmpty()) {
+        m_suggestedSongs->setSongs(next);
+    }
+    setLoading(m_suggestingSongs, false);
+}
+
+void LibraryStore::replaceAddedSuggestions()
+{
+    QList<Song> songs;
+    bool changed = false;
+    for (const Song &song : m_suggestedSongs->songs()) {
+        if (playlistHolds(song.uri)) {
+            songs += takeSuggestions(m_pageSuggestions, 1);
+            changed = true;
+        } else {
+            songs.append(song);
+        }
+    }
+    if (changed) {
+        m_suggestedSongs->setSongs(songs);
+    }
+}
+
+void LibraryStore::clearSuggestedSongs()
+{
+    m_suggestedSongsLoad.cancel();
+    m_suggestedSongs->clear();
+    m_pageSuggestions = {};
+    m_suggestedFor.clear();
+    setLoading(m_suggestingSongs, false);
+}
+
+void LibraryStore::setSongFinderQuery(const QString &query)
+{
+    if (m_songFinderQuery == query) {
+        return;
+    }
+    if (m_songFinderQuery.trimmed().isEmpty() && !query.trimmed().isEmpty()) {
+        m_foundSongs->clear();
+    }
+    m_songFinderQuery = query;
+    m_songFinder.cancel();
+    emit songFinderChanged();
+    if (!query.trimmed().isEmpty()) {
+        setLoading(m_findingSongs, true);
+        detach(runSongFinder(query.trimmed(), m_songFinder.renew()));
+        return;
+    }
+    setLoading(m_findingSongs, false);
+    if (m_shownSuggestions.isEmpty()) {
+        m_foundSongs->clear();
+        suggestSongs();
+    } else {
+        m_foundSongs->setSongs(m_shownSuggestions);
+    }
+}
+
+QCoro::Task<> LibraryStore::runSongFinder(QString query, CancelToken token)
+{
+    try {
+        co_await QCoro::sleepFor(std::chrono::milliseconds(350));
+        throwIfCancelled(token);
+        const SearchResults results = co_await m_session->withLibraryAccessToken<SearchResults>(
+            [this, query](QString accessToken) { return m_session->webApi().search(query, accessToken); });
+        throwIfCancelled(token);
+        m_foundSongs->setSongs(results.songs);
+    } catch (const Cancelled &) {
+        if (isCancelled(token)) {
+            co_return;
+        }
+    } catch (const SpotifyError &error) {
+        if (isCancelled(token)) {
+            co_return;
+        }
+        m_foundSongs->clear();
+        reportError(QStringLiteral("Searching for \"%1\"").arg(query), error.message());
+    }
+    m_songFinder.finish(token);
+    setLoading(m_findingSongs, false);
+}
+
+void LibraryStore::closeSongFinder()
+{
+    m_songFinder.cancel();
+    m_songFinderQuery.clear();
+    m_foundSongs->clear();
+    m_shownSuggestions.clear();
+    m_finderSuggestions = {};
+    setLoading(m_findingSongs, false);
+    emit songFinderChanged();
 }
 
 void LibraryStore::recordSearchPlayback(const Song &song)
@@ -1338,7 +1702,7 @@ void LibraryStore::adjustPlaylistSongCount(const QString &id, int delta)
 
 void LibraryStore::addToPlaylist(const Song &song, const Playlist &playlist)
 {
-    if (playlist.isLocal()) {
+    if (playlist.isLocal() || song.isLocalFile()) {
         // what changes shows once the library says so (refreshLocalPlaylist)
         if (!song.isLocalFile()) {
             m_errors->show(QStringLiteral("Only music files on this computer can go in “%1”.").arg(playlist.name));
@@ -1354,12 +1718,15 @@ QCoro::Task<> LibraryStore::runAdd(Song song, Playlist playlist)
 {
     if (!m_session->hasFullLibraryAccess()) {
         m_errors->show(kReconnectToEdit);
+        emit songAddFinished(song.uri, playlist, false);
         co_return;
     }
     if (!m_session->hasLibraryToken()) {
         m_errors->show(QStringLiteral("Connect your Spotify library to edit playlists."));
+        emit songAddFinished(song.uri, playlist, false);
         co_return;
     }
+    bool added = false;
     try {
         co_await m_session->withLibraryAccessToken<void>([this, uri = song.uri, id = playlist.id](QString accessToken) {
             return m_session->webApi().addToPlaylist(uri, id, accessToken);
@@ -1368,27 +1735,28 @@ QCoro::Task<> LibraryStore::runAdd(Song song, Playlist playlist)
             QList<Song> songs = m_songs;
             songs.append(song.freshInstance());
             setSongs(songs);
+            placeFiles(playlist.id, songs);
         }
         adjustPlaylistSongCount(playlist.id, 1);
+        added = true;
     } catch (const Cancelled &) {
     } catch (const SpotifyError &error) {
         reportError(QStringLiteral("Adding to \"%1\"").arg(playlist.name), error.message());
     }
+    emit songAddFinished(song.uri, playlist, added);
 }
 
 void LibraryStore::removeFromSelectedPlaylist(const Song &song)
 {
     const Playlist playlist = selectedPlaylist();
-    if (playlist.isLocal()) {
-        removeFromLocalPlaylist(song, playlist);
-    } else if (playlist.isValid()) {
-        detach(runRemove(song, playlist));
+    if (playlist.isValid()) {
+        removeFromPlaylist(song, playlist);
     }
 }
 
 void LibraryStore::removeFromPlaylist(const Song &song, const Playlist &playlist)
 {
-    if (playlist.isLocal()) {
+    if (playlist.isLocal() || song.isLocalFile()) {
         removeFromLocalPlaylist(song, playlist);
         return;
     }
@@ -1423,6 +1791,7 @@ QCoro::Task<> LibraryStore::runRemove(Song song, Playlist playlist)
             songs.removeIf([&](const Song &item) { return item.uri == song.uri; });
             const int removed = int(before - songs.size());
             setSongs(songs);
+            placeFiles(playlist.id, songs);
             adjustPlaylistSongCount(playlist.id, -removed);
         } else {
             co_await loadPlaylists();
@@ -1447,10 +1816,17 @@ QString LibraryStore::reorderFailureMessage(const QString &message, bool forbidd
 
 void LibraryStore::moveSongs(int from, int count, int to)
 {
-    // a playlist made here is the person's own, and spotify has no say in it
     const Playlist playlist = selectedPlaylist();
-    const bool local = playlist.isLocal();
-    if (!local && !m_session->hasFullLibraryAccess()) {
+    const auto spotifysBefore = [this](int index) {
+        const auto end = m_songs.cbegin() + std::clamp(index, 0, int(m_songs.size()));
+        return int(std::count_if(m_songs.cbegin(), end, [](const Song &song) { return !song.isLocalFile(); }));
+    };
+    const int spotifyFrom = spotifysBefore(from);
+    const int spotifyCount = spotifysBefore(from + count) - spotifyFrom;
+    const int spotifyTo = spotifysBefore(to);
+    const bool asksSpotify = !playlist.isLocal() && spotifyCount > 0
+        && (spotifyTo < spotifyFrom || spotifyTo > spotifyFrom + spotifyCount);
+    if (asksSpotify && !m_session->hasFullLibraryAccess()) {
         m_errors->show(kReconnectToEdit);
         return;
     }
@@ -1460,11 +1836,11 @@ void LibraryStore::moveSongs(int from, int count, int to)
         m_errors->show(QStringLiteral("Open the playlist once before reordering it."));
         return;
     }
-    if (!local && !playlist.canModify(m_profile.id)) {
+    if (asksSpotify && !playlist.canModify(m_profile.id)) {
         m_errors->show(QStringLiteral("“%1” belongs to someone else, so its order cannot be changed.").arg(playlist.name));
         return;
     }
-    if (!local && !m_session->hasLibraryRefreshToken()) {
+    if (asksSpotify && !m_session->hasLibraryRefreshToken()) {
         m_errors->show(kReconnectToEdit);
         return;
     }
@@ -1496,13 +1872,16 @@ void LibraryStore::moveSongs(int from, int count, int to)
     m_openedPlaylists.insert(playlist.id, reordered);
     m_playlistSongs->moveRows(from, count, to);
     m_displayedPlaylistSongs->moveRows(from, count, to);
-    if (local) {
+    if (playlist.isLocal()) {
         if (m_localFiles) {
             m_localFiles->reorder(playlist.id, uris(reordered));
         }
         return;
     }
-    detach(runMove(playlist, from, count, to, previous, reordered));
+    placeFiles(playlist.id, reordered);
+    if (asksSpotify) {
+        detach(runMove(playlist, spotifyFrom, spotifyCount, spotifyTo, previous, reordered));
+    }
 }
 
 QCoro::Task<> LibraryStore::runMove(Playlist playlist, int from, int count, int to, QList<Song> previous, QList<Song> reordered)
@@ -1531,6 +1910,7 @@ QCoro::Task<> LibraryStore::runMove(Playlist playlist, int from, int count, int 
                       [](const Song &a, const Song &b) { return a.uri == b.uri; });
     if (stillShown) {
         setSongs(previous);
+        placeFiles(playlist.id, previous);
     }
 }
 
@@ -1582,6 +1962,9 @@ QCoro::Task<> LibraryStore::runDelete(Playlist playlist)
     } catch (const SpotifyError &error) {
         reportError(QStringLiteral("Deleting \"%1\"").arg(playlist.name), error.message());
         co_return;
+    }
+    if (m_localFiles) {
+        m_localFiles->deletePlaylist(playlist.id);
     }
 
     QList<Playlist> playlists = m_playlistList;
@@ -1752,7 +2135,12 @@ void LibraryStore::reset()
     ++m_savedStatusRevision;
     m_songLoad.cancel();
     m_artistLoad.cancel();
+    m_artistPicture.cancel();
     m_search.cancel();
+    m_playlistStart.cancel();
+    m_startingPlaylistId.clear();
+    closeSongFinder();
+    clearSuggestedSongs();
     m_hasLoadedHome = false;
     m_hasLoadedSavedSongs = false;
     m_savedSongTotal = -1;
@@ -1767,6 +2155,7 @@ void LibraryStore::reset()
     m_songListCache.clear();
     m_openedAlbums.clear();
     m_openedArtists.clear();
+    m_artistPictures.clear();
     m_savedSongs->clear();
     m_displayedSavedSongs->clear();
     m_savedSongsFilterQuery.clear();
@@ -1795,6 +2184,7 @@ void LibraryStore::reset()
     m_searching = m_loadingArtist = m_savingPlaylist = false;
     emit loadingChanged();
     emit destinationChanged();
+    emit currentArtistChanged();
     emit selectedPlaylistChanged();
     emit searchChanged();
     emit savedChanged();

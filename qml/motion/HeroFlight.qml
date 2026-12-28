@@ -99,29 +99,17 @@ Item {
         width: size
         height: size
 
-        // the card's cover, at the card's size so it comes straight from
-        // the cache, stretched as it grows
+        // the hero's own cover, the same request the page makes
         ArtworkImage {
-            width: UiState.heroBaseSize
-            height: UiState.heroBaseSize
-            transformOrigin: Item.TopLeft
-            scale: flyer.size / Math.max(1, UiState.heroBaseSize)
-            source: UiState.heroSource
-            circular: UiState.heroCircular
-            // the corners keep the size they look on screen
-            radius: Math.max(0, root.cornerRadius) / Math.max(0.01, scale)
-            fades: false
-            squiggleTurning: false
-        }
-
-        // the hero's own cover, the same request the page makes, over it
-        ArtworkImage {
+            objectName: "flyingCover"
             width: Appearance.sizes.headerArtwork
             height: Appearance.sizes.headerArtwork
             transformOrigin: Item.TopLeft
             scale: flyer.size / width
             source: UiState.heroSource
             circular: UiState.heroCircular
+            standInSize: UiState.heroBaseSize
+            // the corners keep the size they look on screen
             radius: Math.max(0, root.cornerRadius) / Math.max(0.01, scale)
             squiggleTurning: false
         }

@@ -49,8 +49,8 @@ ListView {
     bottomMargin: Appearance.sizes.playerBarClearance
     ScrollBar.vertical: StyledScrollBar { topPadding: 3 + Appearance.sizes.topBarHeight }
 
-    OverscrollStretch {
-        objectName: "overscrollStretch"
+    OverscrollBounce {
+        objectName: "overscrollBounce"
         target: root
     }
 
@@ -107,7 +107,8 @@ ListView {
     delegate: SongRow {
         id: row
 
-        x: root.margin
+        anchors.left: parent?.left
+        anchors.leftMargin: root.margin
         width: root.width - 2 * root.margin
         songs: root.songs
         allowsPlaylistRemoval: root.allowsPlaylistRemoval
@@ -118,7 +119,7 @@ ListView {
             id: drag
             enabled: root.reorderable
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            grabPermissions: PointerHandler.CanTakeOverFromItems
+            grabPermissions: PointerHandler.CanTakeOverFromItems | PointerHandler.CanTakeOverFromHandlersOfDifferentType
             target: null
             yAxis.enabled: true
             xAxis.enabled: false

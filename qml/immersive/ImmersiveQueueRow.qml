@@ -81,11 +81,23 @@ T.AbstractButton {
                 running: root.current || root.hovered
             }
             StyledText {
+                id: artists
                 width: parent.width
                 text: root.song.artists
                 elide: Text.ElideRight
                 font.pixelSize: Appearance.fontSize.smallie
                 color: Qt.rgba(1, 1, 1, 0.6)
+
+                Loader {
+                    anchors.fill: parent
+                    active: pointer.hovered
+                    sourceComponent: ArtistLinks {
+                        names: root.song.artistLinks
+                        font: artists.font
+                        color: artists.color
+                        onChosen: (index) => UiState.goToArtist(root.song, index)
+                    }
+                }
             }
         }
 
@@ -103,6 +115,7 @@ T.AbstractButton {
     }
 
     HoverHandler {
+        id: pointer
         cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     }
 

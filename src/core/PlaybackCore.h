@@ -66,6 +66,7 @@ public:
     /// an artist's top songs read through the session, shaped like the web
     /// api's top tracks response, which spotify took away
     virtual QCoro::Task<QString> artistTopTracksJson(QString artistUri) = 0;
+    virtual QCoro::Task<QString> suggestedTracksJson(QStringList sources, QStringList seen) = 0;
 
     virtual void play() = 0;
     virtual void pause() = 0;

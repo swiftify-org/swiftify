@@ -32,6 +32,7 @@ T.AbstractButton {
     property string title
     property string fallbackKey: title
     property string subtitle
+    property list<string> subtitleLinks
     property bool circular: false
     property bool current: false
     property string badgeSymbol: "arrow_forward"
@@ -42,6 +43,7 @@ T.AbstractButton {
     property bool wavyOnHover: !circular
 
     signal secondaryClicked()
+    signal subtitleLinkChosen(int index)
 
     implicitWidth: artworkSize
     implicitHeight: column.implicitHeight
@@ -92,6 +94,7 @@ T.AbstractButton {
         }
 
         StyledText {
+            id: subtitleText
             z: -1
             width: root.artworkSize
             visible: root.subtitle.length > 0
@@ -100,6 +103,17 @@ T.AbstractButton {
             horizontalAlignment: root.circular ? Text.AlignHCenter : Text.AlignLeft
             font.pixelSize: Appearance.fontSize.smaller
             color: Appearance.colors.onSurfaceVariant
+
+            Loader {
+                anchors.fill: parent
+                active: root.hovered && root.subtitleLinks.length > 0
+                sourceComponent: ArtistLinks {
+                    names: root.subtitleLinks
+                    font: subtitleText.font
+                    color: subtitleText.color
+                    onChosen: (index) => root.subtitleLinkChosen(index)
+                }
+            }
         }
     }
 

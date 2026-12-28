@@ -250,6 +250,15 @@ QCoro::Task<QString> RustCore::artistTopTracksJson(QString artistUri)
     co_return co_await request([&](quint64 id) { swiftify_core_artist_top_tracks_json(m_core, id, uri.constData()); });
 }
 
+QCoro::Task<QString> RustCore::suggestedTracksJson(QStringList sources, QStringList seen)
+{
+    const QByteArray from = sources.join(u'\n').toUtf8();
+    const QByteArray known = seen.join(u'\n').toUtf8();
+    co_return co_await request([&](quint64 id) {
+        swiftify_core_suggested_tracks_json(m_core, id, from.constData(), known.constData());
+    });
+}
+
 void RustCore::play() { throwIfError(swiftify_core_play(m_core)); }
 void RustCore::pause() { throwIfError(swiftify_core_pause(m_core)); }
 void RustCore::seek(quint32 positionMs) { throwIfError(swiftify_core_seek(m_core, positionMs)); }

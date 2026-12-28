@@ -30,10 +30,13 @@
 #include <QNetworkReply>
 #include <QPointer>
 #include <QThreadPool>
+#include <QTimer>
 #include <QUrlQuery>
 #include <QtConcurrent>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <optional>
 #include <utility>
 #include <QCoroSignal>
@@ -54,6 +57,14 @@ constexpr qint64 kDiskCacheBytes = 200LL * 1024 * 1024;
 // again (another size of it, its colours) does so within moments
 constexpr int kEncodedCacheBytes = 2 * 1024 * 1024;
 constexpr int kDecodedCacheBytes = 4 * 1024 * 1024;
+constexpr std::array<std::chrono::milliseconds, 5> kRetryDelays {
+    std::chrono::milliseconds(500), std::chrono::seconds(2), std::chrono::seconds(5), std::chrono::seconds(15),
+    std::chrono::seconds(30)};
+
+bool mayComeLater(int status)
+{
+    return status < 300 || status == 408 || status == 429 || status >= 500;
+}
 
 QImage decode(const QByteArray &data, int pixels)
 {
@@ -133,14 +144,28 @@ void ArtworkCache::bytes(const QUrl &url, BytesCallback callback)
         return;
     }
 
+    download(url, 0);
+}
+
+void ArtworkCache::download(const QUrl &url, int attempt)
+{
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::PreferCache);
     request.setTransferTimeout(30'000);
     QNetworkReply *reply = m_network->get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, url, reply] {
+    connect(reply, &QNetworkReply::finished, this, [this, url, reply, attempt] {
         reply->deleteLater();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        QByteArray data = status >= 200 && status < 300 ? reply->readAll() : QByteArray();
+        const bool whole = reply->error() == QNetworkReply::NoError && status >= 200 && status < 300;
+        if (!whole && mayComeLater(status) && attempt < int(kRetryDelays.size())) {
+            QTimer::singleShot(kRetryDelays[size_t(attempt)], this, [this, url, attempt] { download(url, attempt + 1); });
+            return;
+        }
+        if (!whole) {
+            qCWarning(lcArtwork).noquote() << "loading a cover from" << url.host() << "failed with" << status
+                                           << reply->errorString();
+        }
+        QByteArray data = whole ? reply->readAll() : QByteArray();
         // readAll grows its buffer as the reply comes in, and a cover kept
         // as read took up to twice what the memory cache counted for it
         data.squeeze();

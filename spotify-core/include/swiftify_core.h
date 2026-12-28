@@ -92,6 +92,12 @@ void swiftify_core_playlist_json(const SwiftifyCore *core, uint64_t request_id,
  * /v1/artists/{id}/top-tracks response. */
 void swiftify_core_artist_top_tracks_json(const SwiftifyCore *core, uint64_t request_id,
                                           const char *artist_uri);
+/* songs that go with a playlist, read through the session. sources are the
+ * uris they should go with, one a line, each asked for until one has any;
+ * seen are songs not to give again, one a line. completes with json shaped
+ * like the top tracks response. */
+void swiftify_core_suggested_tracks_json(const SwiftifyCore *core, uint64_t request_id,
+                                         const char *sources, const char *seen);
 /* plays a music file of the person's own from anywhere on disk: mp3, flac,
  * ogg vorbis, wav, aiff, or aac or apple lossless in an m4a. */
 void swiftify_core_play_file(const SwiftifyCore *core, uint64_t request_id, const char *path);

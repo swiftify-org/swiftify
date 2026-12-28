@@ -42,6 +42,22 @@ Item {
         }
     }
 
+    IconButton {
+        objectName: "lyricsFullscreenButton"
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.margins: 12
+        z: 1
+        visible: Player.hasLyrics
+        variant: IconButton.Tonal
+        scheme: root.scheme
+        size: 34
+        iconSize: 18
+        symbol: "open_in_full"
+        tooltip: qsTr("Fullscreen Lyrics")
+        onClicked: UiState.openFullscreenLyrics()
+    }
+
     EmptyState {
         anchors.centerIn: parent
         width: parent.width - 32
@@ -62,7 +78,7 @@ Item {
         leftMargin: 24
         rightMargin: 24
         clip: true
-        // dragged past either end, it stretches and springs back
+        // dragged past either end, it follows and springs back
         cacheBuffer: 2000
         // a step moves every line at once; each then springs from where it
         // was to its new place, the ones nearest the sung line first, so the
@@ -70,7 +86,7 @@ Item {
         signal stepped(real delta)
 
         ScrollBar.vertical: StyledScrollBar {}
-        OverscrollStretch { target: list }
+        OverscrollBounce { target: list }
 
         function follow(animated: bool) {
             const index = Player.activeLyricIndex

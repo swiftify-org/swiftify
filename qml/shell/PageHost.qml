@@ -37,6 +37,7 @@ Item {
     /// a PageSlot for each step, the one showing last
     property list<PageSlot> slots
     readonly property Item currentPage: slots.length > 0 ? slots[slots.length - 1].view : null
+    readonly property Flickable scroller: (currentPage as Flickable) ?? (currentPage as PlaylistView)?.scroller ?? null
 
     function componentFor(page: int): Component {
         if (UiState.needsSetup) {

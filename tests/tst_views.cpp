@@ -62,9 +62,11 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QSemaphore>
 #include <QTemporaryDir>
 #include <QSignalSpy>
 #include <QTest>
+#include <QWheelEvent>
 #include <QtMath>
 #include <rhi/qrhi.h>
 
@@ -89,6 +91,30 @@ public:
         }
         return image;
     }
+};
+
+class SlowArt : public QQuickImageProvider {
+public:
+    explicit SlowArt(QSemaphore *gate) : QQuickImageProvider(QQuickImageProvider::Image), m_gate(gate) {}
+
+    QImage requestImage(const QString &id, QSize *size, const QSize &wanted) override
+    {
+        const bool placeholder = QUrl::fromPercentEncoding(id.toUtf8()).startsWith(QStringLiteral("swiftify-cover:"));
+        const bool large = !placeholder && wanted.width() > 200;
+        if (large) {
+            m_gate->acquire();
+            m_gate->release();
+        }
+        QImage image(16, 16, QImage::Format_ARGB32_Premultiplied);
+        image.fill(placeholder ? Qt::green : large ? Qt::blue : Qt::red);
+        if (size) {
+            *size = image.size();
+        }
+        return image;
+    }
+
+private:
+    QSemaphore *m_gate;
 };
 
 /// spotify's token endpoint, as far as a login goes: every request is
@@ -151,6 +177,34 @@ public:
 public slots:
     void open(const QUrl &url) { opened.append(url); }
 };
+
+bool isMediaCard(const QObject *object)
+{
+    for (const QMetaObject *type = object->metaObject(); type; type = type->superClass()) {
+        if (QLatin1StringView(type->className()).startsWith(QLatin1StringView("MediaCard_QMLTYPE"))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QQuickItem *itemNamed(QQuickItem *item, const QString &name)
+{
+    for (QQuickItem *child : item->childItems()) {
+        if (child->objectName() == name) {
+            return child;
+        }
+        if (QQuickItem *found = itemNamed(child, name)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+QPoint middleOf(const QQuickItem *item)
+{
+    return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+}
 
 } // namespace
 
@@ -279,12 +333,13 @@ private slots:
         const auto pages = rig.show(QStringLiteral("SettingsPages"));
         QVERIFY(pages);
         pages->setProperty("page", 4);
-        auto *selection = pages->findChild<QObject *>(QStringLiteral("languageSelection"));
+        auto *selection = pages->findChild<QQuickItem *>(QStringLiteral("languageSelection"));
         QVERIFY(selection);
-        QCOMPARE(selection->property("text").toString(), QStringLiteral("Interface language"));
+        QCOMPARE(selection->property("text").toString(), QStringLiteral("Language"));
+        QCOMPARE(selection->childItems().first()->x(), 12.0);
         QVERIFY(QMetaObject::invokeMethod(selection, "activated", Q_ARG(int, 2)));
         QCOMPARE(rig.settings.language(), QStringLiteral("ru"));
-        QCOMPARE(selection->property("text").toString(), QStringLiteral("Язык интерфейса"));
+        QCOMPARE(selection->property("text").toString(), QStringLiteral("Язык"));
         for (int page = 0; page < 8; ++page) {
             pages->setProperty("page", page);
             Rig::settle();
@@ -292,7 +347,7 @@ private slots:
         }
         QVERIFY(QMetaObject::invokeMethod(selection, "activated", Q_ARG(int, 1)));
         QCOMPARE(rig.settings.language(), QStringLiteral("en"));
-        QCOMPARE(selection->property("text").toString(), QStringLiteral("Interface language"));
+        QCOMPARE(selection->property("text").toString(), QStringLiteral("Language"));
     }
 
     void germanSegmentSwitchesTheInterface()
@@ -311,7 +366,7 @@ private slots:
         QVERIFY(selection);
         QVERIFY(QMetaObject::invokeMethod(selection, "activated", Q_ARG(int, 3)));
         QCOMPARE(rig.settings.language(), QStringLiteral("de"));
-        QCOMPARE(selection->property("text").toString(), QStringLiteral("Sprache der Oberfläche"));
+        QCOMPARE(selection->property("text").toString(), QStringLiteral("Sprache"));
         for (int page = 0; page < 8; ++page) {
             pages->setProperty("page", page);
             Rig::settle();
@@ -319,7 +374,7 @@ private slots:
         }
         QVERIFY(QMetaObject::invokeMethod(selection, "activated", Q_ARG(int, 1)));
         QCOMPARE(rig.settings.language(), QStringLiteral("en"));
-        QCOMPARE(selection->property("text").toString(), QStringLiteral("Interface language"));
+        QCOMPARE(selection->property("text").toString(), QStringLiteral("Language"));
     }
 
     void disabledGermanIsGrayedOutWithTooltipAndSwitchesBackToEnglish()
@@ -713,6 +768,252 @@ private slots:
         // the switcher's last segment, Sound, on the right of the bar
         click(switcher->mapToScene(QPointF(switcher->width() - 14, switcher->height() / 2)));
         QTRY_COMPARE(player->property("panel").toString(), QStringLiteral("audio"));
+    }
+
+    void lyricsFillTheScreen()
+    {
+        Rig rig;
+        rig.settings.setPerformanceMode(true);
+        QFile lyrics(rig.directory.filePath(QStringLiteral("sung.lrc")));
+        QVERIFY(lyrics.open(QIODevice::WriteOnly));
+        for (int line = 0; line < 40; ++line) {
+            lyrics.write(QStringLiteral("[00:%1.00]line %2\n").arg(line, 2, 10, QLatin1Char('0')).arg(line).toUtf8());
+        }
+        lyrics.close();
+        Song song;
+        song.uri = QUrl::fromLocalFile(rig.directory.filePath(QStringLiteral("sung.flac"))).toString();
+        song.durationMs = 200'000;
+        rig.player.play(song, {song});
+        Rig::settle();
+        QVERIFY(rig.player.hasLyrics());
+        rig.settings.setImmersivePlayerPanel(QStringLiteral("lyrics"));
+        const auto player = rig.show(QStringLiteral("ImmersivePlayer"));
+        QVERIFY(player);
+        auto *button = player->findChild<QQuickItem *>(QStringLiteral("immersiveLyricsFullscreenButton"));
+        auto *panel = player->findChild<QQuickItem *>(QStringLiteral("immersivePanel"));
+        auto *nowPlaying = player->findChild<QQuickItem *>(QStringLiteral("immersiveNowPlaying"));
+        auto *bar = player->findChild<QQuickItem *>(QStringLiteral("immersiveLyricsBar"));
+        QVERIFY(button && panel && nowPlaying && bar);
+        QVERIFY(button->isVisible());
+        QVERIFY(player->property("sideBySide").toBool());
+        QVERIFY(!bar->property("item").value<QQuickItem *>());
+        const qreal height = panel->height();
+        const qreal width = panel->width();
+
+        QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        Rig::settle();
+        rig.render();
+        QVERIFY(player->property("lyricsFill").toBool());
+        QVERIFY(player->property("distractionFree").toBool());
+        QVERIFY(!nowPlaying->isVisible());
+        QVERIFY(panel->height() > height);
+        QVERIFY(panel->width() > width);
+        QVERIFY(bar->property("item").value<QQuickItem *>());
+        QVERIFY(panel->mapToScene(QPointF(0, panel->height())).y() <= bar->mapToScene(QPointF()).y());
+
+        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QCoreApplication::sendEvent(player.get(), &escape);
+        Rig::settle();
+        QVERIFY(!player->property("lyricsFill").toBool());
+        QVERIFY(!player->property("distractionFree").toBool());
+        QVERIFY(nowPlaying->isVisible());
+        QCOMPARE(panel->height(), height);
+
+        {
+            auto *ui = rig.engine.singletonInstance<QObject *>("Swiftify", "UiState");
+            QVERIFY(ui);
+            QVERIFY(QMetaObject::invokeMethod(ui, "openFullscreenLyrics"));
+            const auto opened = rig.show(QStringLiteral("ImmersivePlayer"));
+            QVERIFY(opened);
+            QTRY_VERIFY(opened->property("lyricsFill").toBool());
+            QVERIFY(!ui->property("opensLyricsFullscreen").toBool());
+            ui->setProperty("immersiveOpen", false);
+        }
+
+        QVERIFY(QMetaObject::invokeMethod(player.get(), "setDistractionFree", true));
+        QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        Rig::settle();
+        QVERIFY(!player->property("lyricsFill").toBool());
+        QVERIFY(player->property("distractionFree").toBool());
+    }
+
+    void aPlaylistCardPlaysAndUnpins()
+    {
+        Rig rig;
+        const Playlist made = rig.localFiles.createPlaylist(QStringLiteral("Mine"), {}, {}, {});
+        QVERIFY(made.isValid());
+        rig.library.togglePinned(made);
+        const auto card = rig.show(QStringLiteral("PlaylistCard"));
+        QVERIFY(card);
+        card->setProperty("playlist", QVariant::fromValue(made));
+        QTest::mouseMove(rig.window.get(), QPoint(60, 60));
+        Rig::settle();
+        rig.render();
+        QVERIFY(card->property("pinned").toBool());
+        const auto page = rig.library.page();
+        const auto click = [&](const QString &name) {
+            QQuickItem *button = itemNamed(card.get(), name);
+            if (!button) {
+                return false;
+            }
+            QTest::mouseMove(rig.window.get(), middleOf(button));
+            Rig::settle();
+            if (!card->property("hovered").toBool() || button != itemNamed(card.get(), name)) {
+                return false;
+            }
+            QTest::mouseClick(rig.window.get(), Qt::LeftButton, Qt::NoModifier, middleOf(button));
+            Rig::settle();
+            return true;
+        };
+        QVERIFY(click(QStringLiteral("playlistPlayButton")));
+        QTRY_COMPARE(rig.errors.message(), QStringLiteral("There are no songs in “Mine” yet."));
+        QVERIFY(click(QStringLiteral("playlistPinButton")));
+        QTRY_VERIFY(!rig.library.isPinned(made.id));
+        QCOMPARE(rig.library.page(), page);
+    }
+
+    void artistNamesOpenFromRowsAndCards()
+    {
+        Rig rig;
+        const Artist first {QStringLiteral("one"), QStringLiteral("First Artist"), {}, QStringLiteral("spotify:artist:one")};
+        const Artist second {QStringLiteral("two"), QStringLiteral("Second Artist"), {}, QStringLiteral("spotify:artist:two")};
+        Song song;
+        song.uri = QStringLiteral("spotify:track:a");
+        song.name = QStringLiteral("Song");
+        song.artists = QStringLiteral("First Artist, Second Artist");
+        song.artistItems = {first, second};
+        SongListModel songs;
+        songs.setSongs({song});
+        QQmlComponent component(&rig.engine);
+        component.setData("import QtQuick\nimport Swiftify\n"
+                          "Item { width: 700; height: 500\n"
+                          "    property song song\n    property SongListModel songs\n    property int opened: 0\n"
+                          "    SongRow { objectName: \"row\"; width: 700; index: 0; song: parent.song; songs: parent.songs }\n"
+                          "    MediaCard { objectName: \"card\"; y: 120; title: \"Album\"; subtitle: parent.song.artists\n"
+                          "        subtitleLinks: parent.song.artistLinks\n"
+                          "        onSubtitleLinkChosen: (index) => UiState.goToArtist(parent.song, index)\n"
+                          "        onClicked: parent.opened++ } }",
+                          QUrl());
+        std::unique_ptr<QObject> object(component.createWithInitialProperties(
+            {{QStringLiteral("song"), QVariant::fromValue(song)}, {QStringLiteral("songs"), QVariant::fromValue(&songs)}}));
+        QVERIFY2(object, qPrintable(component.errorString()));
+        auto *root = qobject_cast<QQuickItem *>(object.get());
+        root->setParentItem(rig.window->contentItem());
+        Rig::settle();
+        rig.render();
+        const auto linksIn = [&](const QString &name) -> QQuickItem * {
+            auto *holder = root->findChild<QQuickItem *>(name);
+            QTest::mouseMove(rig.window.get(), middleOf(holder));
+            Rig::settle();
+            rig.render();
+            const std::function<QQuickItem *(QQuickItem *)> find = [&](QQuickItem *item) -> QQuickItem * {
+                if (QLatin1StringView(item->metaObject()->className()).startsWith(QLatin1StringView("ArtistLinks"))) {
+                    return item;
+                }
+                for (QQuickItem *child : item->childItems()) {
+                    if (QQuickItem *found = find(child)) {
+                        return found;
+                    }
+                }
+                return nullptr;
+            };
+            return find(holder);
+        };
+        const auto choose = [&](QQuickItem *links, int index) {
+            double start = 0;
+            QMetaObject::invokeMethod(links, "startOf", Q_RETURN_ARG(double, start), Q_ARG(int, index));
+            const QPoint point = links->mapToScene(QPointF(start + 12, links->height() / 2)).toPoint();
+            QTest::mouseMove(rig.window.get(), point);
+            QTest::mouseClick(rig.window.get(), Qt::LeftButton, Qt::NoModifier, point);
+            Rig::settle();
+        };
+        QQuickItem *links = linksIn(QStringLiteral("row"));
+        QVERIFY(links);
+        choose(links, 1);
+        QTRY_COMPARE(rig.library.currentArtist().id, second.id);
+        QVERIFY(!rig.player.hasSong());
+
+        links = linksIn(QStringLiteral("card"));
+        QVERIFY(links);
+        choose(links, 0);
+        QTRY_COMPARE(rig.library.currentArtist().id, first.id);
+        QCOMPARE(root->property("opened").toInt(), 0);
+    }
+
+    void theAddSongsDialogListsWhatWasFound()
+    {
+        Rig rig;
+        QQmlComponent component(&rig.engine);
+        component.setData("import QtQuick\nimport Swiftify\nItem { id: host; width: 1280; height: 780\n"
+                          "    property alias dialog: songs\n"
+                          "    AddSongsDialog { id: songs; parent: host } }",
+                          QUrl());
+        std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        qobject_cast<QQuickItem *>(object.get())->setParentItem(rig.window->contentItem());
+        auto *dialog = object->property("dialog").value<QObject *>();
+        QVERIFY(dialog);
+        Playlist playlist;
+        playlist.id = QStringLiteral("mine");
+        playlist.name = QStringLiteral("Mine");
+        QVERIFY(QMetaObject::invokeMethod(dialog, "openFor", Q_ARG(swiftify::Playlist, playlist)));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *list = dialog->findChild<QQuickItem *>(QStringLiteral("addSongsList"));
+        QVERIFY(list);
+        QCOMPARE(list->property("count").toInt(), 0);
+
+        QList<Song> found;
+        for (int index = 0; index < 3; ++index) {
+            Song song;
+            song.uri = QStringLiteral("spotify:track:%1").arg(index);
+            song.name = QStringLiteral("Song %1").arg(index);
+            song.artists = QStringLiteral("Artist");
+            found.append(song);
+        }
+        rig.library.foundSongs()->setSongs(found);
+        Rig::settle();
+        rig.render();
+        QCOMPARE(list->property("count").toInt(), 3);
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_COMPARE(rig.library.foundSongs()->count(), 0);
+    }
+
+    void eachArtistNameIsALink()
+    {
+        Rig rig;
+        QQmlComponent component(&rig.engine);
+        component.setData("import QtQuick\nimport Swiftify\n"
+                          "Item { id: host; width: 600; height: 60; property int chosen: -1; property int under: 0\n"
+                          "    TapHandler { onTapped: host.under++ }\n"
+                          "    StyledText { id: line; width: 600; height: 30; text: \"First Artist, Second Artist — Album\"\n"
+                          "        ArtistLinks { objectName: \"links\"; anchors.fill: parent; font: line.font; color: line.color\n"
+                          "            names: [\"First Artist\", \"Second Artist\"]; onChosen: (index) => host.chosen = index } } }",
+                          QUrl());
+        std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        auto *root = qobject_cast<QQuickItem *>(object.get());
+        root->setParentItem(rig.window->contentItem());
+        Rig::settle();
+        rig.render();
+        auto *links = root->findChild<QObject *>(QStringLiteral("links"));
+        QVERIFY(links);
+        double second = 0;
+        QVERIFY(QMetaObject::invokeMethod(links, "startOf", Q_RETURN_ARG(double, second), Q_ARG(int, 1)));
+        QVERIFY(second > 20);
+        const auto click = [&](int x) {
+            QTest::mouseClick(rig.window.get(), Qt::LeftButton, Qt::NoModifier, QPoint(x, 15));
+            Rig::settle();
+        };
+        click(10);
+        QCOMPARE(root->property("chosen").toInt(), 0);
+        click(int(second) + 10);
+        QCOMPARE(root->property("chosen").toInt(), 1);
+        QCOMPARE(root->property("under").toInt(), 0);
+        click(560);
+        QCOMPARE(root->property("chosen").toInt(), 1);
+        QCOMPARE(root->property("under").toInt(), 1);
     }
 
     /// in a short window the settings rail scrolls to its last destinations,
@@ -1915,6 +2216,418 @@ private slots:
         QCOMPARE(cover->opacity(), 1.0);
     }
 
+    void aSmallCoverStandsInForALargeOne()
+    {
+        QSemaphore gate;
+        Rig rig;
+        const auto open = qScopeGuard([&gate] { gate.release(); });
+        if (!rig.gpu) {
+            QSKIP("no gpu to draw with");
+        }
+        rig.window->setColor(Qt::white);
+        rig.engine.addImageProvider(QStringLiteral("art"), new SlowArt(&gate));
+        QTemporaryDir pictures;
+        const auto picture = [&pictures](const char *name) {
+            const QString path = pictures.filePath(QLatin1StringView(name));
+            QImage image(16, 16, QImage::Format_RGB32);
+            image.fill(Qt::red);
+            image.save(path);
+            return QUrl::fromLocalFile(path).toString();
+        };
+        const QString first = picture("a.png");
+        const QString second = picture("b.png");
+        QQmlComponent component(&rig.engine);
+        component.setData(QStringLiteral("import QtQuick\nimport Swiftify\nItem {\n"
+                          "  id: root; width: 800; height: 600\n"
+                          "  property alias card: card; property alias thumbnail: thumbnail\n"
+                          "  MediaArtwork { id: card; x: 600; y: 400; width: 120; height: 120; source: \"%1\" }\n"
+                          "  ArtworkImage { id: thumbnail; x: 600; y: 560; width: 24; height: 24; source: \"%2\" }\n"
+                          "  HeroFlight { id: flight; anchors.fill: parent; z: 1 }\n"
+                          "  function launch() { UiState.launchHero(card.cover, card.source, false) }\n"
+                          "  function open(cover: string): Item {\n"
+                          "    return Qt.createQmlObject('import Swiftify; CollectionHero { width: 800; artworkUrl: \"' + cover + '\" }', root)\n"
+                          "  }\n"
+                          "}").arg(first, second).toUtf8(), QUrl());
+        std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        qobject_cast<QQuickItem *>(object.get())->setParentItem(rig.window->contentItem());
+        QTRY_VERIFY(object->property("card").value<QObject *>()->property("cover").value<QObject *>()->property("ready").toBool());
+        QTRY_VERIFY(object->property("thumbnail").value<QObject *>()->property("ready").toBool());
+
+        const auto colorOf = [&rig](const QQuickItem *item) {
+            const QImage frame = rig.render();
+            const qreal ratio = frame.width() / qreal(rig.window->width());
+            const QColor color = frame.pixelColor((QPointF(middleOf(item)) * ratio).toPoint());
+            return color.red() > 200 && color.green() < 60 && color.blue() < 60 ? 'r'
+                : color.blue() > 200 && color.red() < 60 && color.green() < 60  ? 'b'
+                : color.green() > 200 && color.red() < 60 && color.blue() < 60  ? 'g'
+                                                                               : '?';
+        };
+        const auto openPage = [&](const QString &cover) {
+            QQuickItem *hero = nullptr;
+            QMetaObject::invokeMethod(object.get(), "open", Q_RETURN_ARG(QQuickItem *, hero), Q_ARG(QString, cover));
+            return hero;
+        };
+
+        std::unique_ptr<QQuickItem> page(openPage(second));
+        QVERIFY(page);
+        const auto *box = page->findChild<QQuickItem *>(QStringLiteral("heroArtwork"));
+        QVERIFY(box);
+        rig.render();
+        for (int frame = 0; frame < 10; ++frame) {
+            QCOMPARE(colorOf(box), 'r');
+            QTest::qWait(16);
+        }
+        page.reset();
+
+        auto *state = rig.engine.singletonInstance<QObject *>("Swiftify", "UiState");
+        QVERIFY(state);
+        QVERIFY(QMetaObject::invokeMethod(object.get(), "launch"));
+        page.reset(openPage(first));
+        QVERIFY(page);
+        box = page->findChild<QQuickItem *>(QStringLiteral("heroArtwork"));
+        const auto *flying = itemNamed(qobject_cast<QQuickItem *>(object.get()), QStringLiteral("flyingCover"));
+        QVERIFY(box && flying);
+        QVERIFY(state->property("heroTarget").value<QQuickItem *>());
+        while (state->property("heroTarget").value<QQuickItem *>()) {
+            QCOMPARE(colorOf(flying), 'r');
+            QTest::qWait(16);
+        }
+        QCOMPARE(colorOf(box), 'r');
+        gate.release();
+        while (true) {
+            const char color = colorOf(box);
+            if (color == 'b') {
+                break;
+            }
+            QCOMPARE(color, 'r');
+            QTest::qWait(16);
+        }
+    }
+
+    void aHoveredRowsPillBecomesTheSelectedOne()
+    {
+        Rig rig;
+        QQmlComponent component(&rig.engine);
+        component.setData("import QtQuick\nimport Swiftify\n"
+                          "NavigationItem { width: 240; height: 40; text: \"Home\"; symbol: \"home\"\n"
+                          "    readonly property color chosen: Appearance.colors.secondaryContainer\n"
+                          "    readonly property color pointed: Appearance.colors.layer1Hover }", QUrl());
+        std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        auto *row = qobject_cast<QQuickItem *>(object.get());
+        row->setParentItem(rig.window->contentItem());
+        const auto *pill = itemNamed(row, QStringLiteral("navigationPill"));
+        const auto *fill = itemNamed(row, QStringLiteral("navigationPillFill"));
+        QVERIFY(pill && fill);
+        const auto color = [&] { return fill->property("color").value<QColor>(); };
+        QCOMPARE(color().alpha(), 0);
+        QTest::mouseMove(rig.window.get(), QPoint(120, 20));
+        QTRY_COMPARE(color(), row->property("pointed").value<QColor>());
+
+        row->setProperty("selected", true);
+        QCOMPARE(pill->width(), row->width());
+        QVERIFY(pill->property("wavy").toBool());
+        QVERIFY(color().alpha() > 0);
+        QTest::mouseMove(rig.window.get(), QPoint(120, 300));
+        QTRY_COMPARE(color(), row->property("chosen").value<QColor>());
+        QCOMPARE(pill->width(), row->width());
+        QVERIFY(!pill->property("wavy").toBool());
+    }
+
+    void everyPageOpensBelowTheToolbar_data()
+    {
+        QTest::addColumn<QString>("type");
+        for (const char *type : {"HomeView", "SearchView", "ArtistView", "AlbumView", "PlaylistView", "PlaylistsView",
+                                 "SavedSongsView", "LocalFilesView", "LocalTracksView", "StatsView", "SetupView"}) {
+            QTest::newRow(type) << QString::fromLatin1(type);
+        }
+    }
+
+    void everyPageOpensBelowTheToolbar()
+    {
+        QFETCH(QString, type);
+        Rig rig;
+        rig.playSomething();
+        const auto view = rig.show(type);
+        QVERIFY(view);
+        Rig::settle();
+        rig.render();
+        const QVariant scroller = view->property("scroller");
+        const auto *page = scroller.isValid() ? scroller.value<QQuickItem *>() : view.get();
+        QVERIFY(page && page->property("topMargin").toReal() > 0);
+        QCOMPARE(page->property("contentY").toReal(),
+                 page->property("originY").toReal() - page->property("topMargin").toReal());
+    }
+
+    void aPageGrowingAsItIsBuiltStillOpensAtItsTop()
+    {
+        Rig rig;
+        QQmlComponent component(&rig.engine);
+        component.setData("import QtQuick\nimport QtQuick.Controls.Basic\nimport Swiftify\n"
+                          "Flickable { width: 600; height: 400; topMargin: 64; contentHeight: Math.max(height, column.implicitHeight + 30)\n"
+                          "    ScrollBar.vertical: StyledScrollBar {}\n"
+                          "    Column { id: column; Repeater { model: 9; Rectangle { width: 50; height: 50 } } } }", QUrl());
+        std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        QCOMPARE(object->property("contentY").toReal(), -64.0);
+    }
+
+    void theToolbarBlursWhatScrollsUnderIt()
+    {
+        Rig rig;
+        if (!rig.gpu) {
+            QSKIP("no gpu to draw with");
+        }
+        QQmlComponent component(&rig.engine);
+        component.setData("import QtQuick\nimport Swiftify\n"
+                          "Item { width: 600; height: 400; property alias blur: blur; property alias page: page\n"
+                          "    Flickable { id: page; anchors.fill: parent; topMargin: 64; contentHeight: 2000\n"
+                          "        Column { Repeater { model: 250; Rectangle { required property int index; width: 600; height: 8\n"
+                          "            color: index % 2 ? \"white\" : \"black\" } } } }\n"
+                          "    ToolbarBlur { id: blur; width: 600; backdrop: page; page: page; ground: \"black\" } }", QUrl());
+        std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        qobject_cast<QQuickItem *>(object.get())->setParentItem(rig.window->contentItem());
+        auto *page = object->property("page").value<QQuickItem *>();
+        const auto *blur = object->property("blur").value<QQuickItem *>();
+        const auto contrast = [&rig](int from, int to) {
+            const QImage frame = rig.render();
+            int darkest = 255;
+            int lightest = 0;
+            for (int y = from; y < to; ++y) {
+                const int light = frame.pixelColor(300, y).lightness();
+                darkest = std::min(darkest, light);
+                lightest = std::max(lightest, light);
+            }
+            return lightest - darkest;
+        };
+        Rig::settle();
+        rig.render();
+        QVERIFY(!blur->isVisible());
+
+        page->setProperty("contentY", 400);
+        Rig::settle();
+        QCOMPARE(blur->opacity(), 1.0);
+        rig.render();
+        const int covered = contrast(8, 40);
+        const int middle = contrast(56, 74);
+        const int below = contrast(110, 142);
+        QVERIFY2(covered < 40 && covered < middle && middle < below && below > 200,
+                 qPrintable(QStringLiteral("%1 %2 %3").arg(covered).arg(middle).arg(below)));
+
+        int asked = 0;
+        const auto counter = [&asked] { ++asked; };
+        const auto a = QObject::connect(rig.control.get(), &QQuickRenderControl::renderRequested, counter);
+        const auto b = QObject::connect(rig.control.get(), &QQuickRenderControl::sceneChanged, counter);
+        QTest::qWait(300);
+        QObject::disconnect(a);
+        QObject::disconnect(b);
+        QCOMPARE(asked, 0);
+
+        page->setProperty("contentY", -64);
+        Rig::settle();
+        QVERIFY(!blur->isVisible());
+    }
+
+    void aHeartHasRoomForItsIcon_data()
+    {
+        QTest::addColumn<QString>("symbol");
+        QTest::addColumn<int>("size");
+        QTest::addColumn<int>("iconSize");
+        QTest::newRow("sidebar") << QStringLiteral("music_note") << 30 << 17;
+        QTest::newRow("home") << QStringLiteral("star") << 44 << 21;
+        QTest::newRow("stats") << QStringLiteral("star") << 32 << 18;
+    }
+
+    void aHeartHasRoomForItsIcon()
+    {
+        QFETCH(QString, symbol);
+        QFETCH(int, size);
+        QFETCH(int, iconSize);
+        fonts::loadIconFont();
+        Rig rig;
+        if (!rig.gpu) {
+            QSKIP("no gpu to draw with");
+        }
+        QQmlComponent component(&rig.engine);
+        component.setData(QStringLiteral("import QtQuick\nimport Swiftify\nRectangle { width: 600; height: 600; color: \"white\"\n"
+                                         "    ShapeIcon { x: 100; y: 100; scale: 8; transformOrigin: Item.TopLeft; shape: \"heart\"; keepsShape: true\n"
+                                         "        symbol: \"%1\"; size: %2; iconSize: %3; color: \"blue\"; iconColor: \"red\" } }")
+                              .arg(symbol).arg(size).arg(iconSize).toUtf8(), QUrl());
+        std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        qobject_cast<QQuickItem *>(object.get())->setParentItem(rig.window->contentItem());
+        Rig::settle();
+        rig.render();
+        const QImage frame = rig.render();
+        int icon = 0;
+        int cramped = 0;
+        for (int y = 20; y < 580; ++y) {
+            for (int x = 20; x < 580; ++x) {
+                const QColor color = frame.pixelColor(x, y);
+                if (color.red() < 200 || color.blue() > 60 || color.green() > 60) {
+                    continue;
+                }
+                ++icon;
+                for (const QPoint step : {QPoint(10, 0), QPoint(-10, 0), QPoint(0, 10), QPoint(0, -10)}) {
+                    if (frame.pixelColor(QPoint(x, y) + step).green() > 200) {
+                        ++cramped;
+                        break;
+                    }
+                }
+            }
+        }
+        QVERIFY(icon > 500);
+        QCOMPARE(cramped, 0);
+    }
+
+    void theSongFromLastTimeBringsItsColours()
+    {
+        Rig rig;
+        QTemporaryDir pictures;
+        const QString cover = pictures.filePath(QStringLiteral("cover.png"));
+        QImage image(64, 64, QImage::Format_RGB32);
+        image.fill(QColor(200, 30, 40));
+        QVERIFY(image.save(cover));
+        Song song;
+        song.name = QStringLiteral("last");
+        song.uri = QUrl::fromLocalFile(QStringLiteral("/music/last.flac")).toString();
+        song.artworkUrl = QUrl::fromLocalFile(cover);
+        song.durationMs = 200'000;
+        rig.player.play(song, {song});
+        Rig::settle();
+        QVERIFY(rig.core.take(QStringLiteral("playFile")));
+        QTRY_VERIFY(rig.settings.contains(QStringLiteral("lastPlaybackState")));
+
+        PlaybackController again(&rig.core, &rig.session, &rig.settings, &rig.errors);
+        QVERIFY(again.hasSong());
+        PlayerStyle style(&again, &rig.theme, &rig.artwork);
+        QTRY_VERIFY(style.palette().value(0).red() > 150 && style.palette().value(0).green() < 90);
+    }
+
+    void theSidebarsPlaylistsFoldUpIntoTheirHeader()
+    {
+        Rig rig;
+        rig.settings.setPerformanceMode(false);
+        rig.settings.setReduceMotion(false);
+        rig.settings.setAllPlaylistsExpanded(false);
+        QList<Playlist> playlists;
+        for (int index = 0; index < 60; ++index) {
+            Playlist playlist;
+            playlist.id = QStringLiteral("fold%1").arg(index);
+            playlist.name = QStringLiteral("Playlist %1").arg(index);
+            playlists.append(playlist);
+        }
+        rig.library.playlists()->setItems(playlists);
+        const auto sidebar = rig.show(QStringLiteral("Sidebar"));
+        QVERIFY(sidebar);
+        sidebar->setSize(QSizeF(232, 420));
+        Rig::settle();
+        QQuickItem *list = nullptr;
+        for (QQuickItem *child : sidebar->childItems()) {
+            if (child->inherits("QQuickListView")) {
+                list = child;
+            }
+        }
+        QVERIFY(list);
+        const auto *content = list->property("contentItem").value<QQuickItem *>();
+        const auto reach = [&] {
+            qreal furthest = -1;
+            const qreal top = sidebar->property("rowsTop").toReal();
+            for (const QQuickItem *row : content->childItems()) {
+                if (row->property("playlist").isValid() && row->isVisible()) {
+                    furthest = std::max(furthest, row->mapToItem(content, QPointF(0, row->height())).y() - top);
+                }
+            }
+            return furthest;
+        };
+        const auto contentY = [list] { return list->property("contentY").toReal(); };
+        const auto toggle = [&] { QMetaObject::invokeMethod(sidebar.get(), "toggleAllPlaylists"); };
+        QCOMPARE(reach(), -1.0);
+
+        toggle();
+        QTest::qWait(60);
+        const qreal opening = reach();
+        QTRY_COMPARE(sidebar->property("unfolded").toReal(), 1.0);
+        QTest::qWait(600);
+        const qreal open = reach();
+        QVERIFY2(opening >= 0 && opening < open * 0.8, qPrintable(QStringLiteral("%1 of %2").arg(opening).arg(open)));
+
+        list->setProperty("contentY", contentY() + 200);
+        QTest::qWait(50);
+        const int before = list->property("count").toInt();
+        QCOMPARE(before, 60);
+        toggle();
+        qreal previous = reach();
+        qreal lastY = contentY();
+        while (list->property("count").toInt() > 0) {
+            QTest::qWait(10);
+            const qreal now = reach();
+            if (list->property("count").toInt() > 0) {
+                QVERIFY(now <= previous + 0.5);
+                previous = now;
+                lastY = contentY();
+            }
+        }
+        QVERIFY2(previous < open * 0.1, qPrintable(QString::number(previous)));
+        QVERIFY2(qAbs(contentY() - lastY) < 6, qPrintable(QStringLiteral("%1 then %2").arg(lastY).arg(contentY())));
+        QCOMPARE(contentY(), list->property("originY").toReal());
+        QVERIFY(!rig.settings.allPlaylistsExpanded());
+
+        rig.settings.setPerformanceMode(true);
+        toggle();
+        QCOMPARE(sidebar->property("unfolded").toReal(), 1.0);
+        toggle();
+        QVERIFY(!rig.settings.allPlaylistsExpanded());
+    }
+
+    void theToolbarBlurHasNoEdge()
+    {
+        Rig rig;
+        if (!rig.gpu) {
+            QSKIP("no gpu to draw with");
+        }
+        QQmlComponent component(&rig.engine);
+        component.setData("import QtQuick\nimport Swiftify\n"
+                          "Item { width: 600; height: 400; property alias page: page\n"
+                          "    Flickable { id: page; anchors.fill: parent; topMargin: 64; contentHeight: 2000\n"
+                          "        Rectangle { width: 300; height: 2000 }\n"
+                          "        Column { x: 300; Repeater { model: 500; Rectangle { required property int index; width: 300; height: 4\n"
+                          "            color: index % 2 ? \"white\" : \"black\" } } } }\n"
+                          "    ToolbarBlur { width: 600; backdrop: page; page: page; ground: \"black\" } }", QUrl());
+        std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        qobject_cast<QQuickItem *>(object.get())->setParentItem(rig.window->contentItem());
+        object->property("page").value<QQuickItem *>()->setProperty("contentY", 400);
+        Rig::settle();
+        rig.render();
+        const QImage frame = rig.render();
+        const auto light = [&frame](int x, int y) { return frame.pixelColor(x, y).lightness(); };
+        const auto contrast = [&](int from) {
+            int darkest = 255;
+            int lightest = 0;
+            for (int y = from; y < from + 8; ++y) {
+                darkest = std::min(darkest, light(450, y));
+                lightest = std::max(lightest, light(450, y));
+            }
+            return lightest - darkest;
+        };
+        QStringList seen;
+        int bend = 0;
+        int jump = 0;
+        for (int y = 8; y < 160; y += 8) {
+            const int turn = (light(150, y + 8) - light(150, y)) - (light(150, y) - light(150, y - 8));
+            const int step = contrast(y) - contrast(y - 8);
+            bend = std::max(bend, std::abs(turn));
+            jump = std::max(jump, std::abs(step));
+            seen += QStringLiteral("%1:%2/%3").arg(y).arg(light(150, y)).arg(contrast(y));
+        }
+        QVERIFY2(bend <= 7, qPrintable(seen.join(QLatin1Char(' '))));
+        QVERIFY2(jump <= 60, qPrintable(seen.join(QLatin1Char(' '))));
+        QCOMPARE(light(150, 150), 255);
+    }
+
     void theSameListAgainKeepsItsRows()
     {
         AlbumListModel albums;
@@ -2708,6 +3421,17 @@ private slots:
         QVERIFY(current);
         QVERIFY2(!QString::fromLatin1(current->metaObject()->className()).startsWith(QLatin1StringView("SetupView")),
                  current->metaObject()->className());
+        QCOMPARE(host->property("scroller").value<QQuickItem *>(), current);
+
+        Playlist playlist;
+        playlist.id = QStringLiteral("local:mine");
+        playlist.name = QStringLiteral("Mine");
+        rig.library.selectPlaylist(playlist);
+        QTRY_VERIFY(QString::fromLatin1(host->property("currentPage").value<QQuickItem *>()->metaObject()->className())
+                        .startsWith(QLatin1StringView("PlaylistView")));
+        QCOMPARE(host->property("scroller").value<QQuickItem *>(),
+                 host->property("currentPage").value<QQuickItem *>()->property("scroller").value<QQuickItem *>());
+        QVERIFY(host->property("scroller").value<QQuickItem *>());
     }
 
     /// a menu is built the first time it opens, and opens then
@@ -3018,7 +3742,8 @@ private slots:
     {
         QTest::addColumn<QString>("type");
         for (const char *type : {"HomeView", "SearchView", "PlaylistsView", "SavedSongsView", "LocalFilesView", "LocalTracksView", "StatsView", "Sidebar",
-                                 "PlayerBar", "SettingsPages", "EmptyState", "Stickers", "ShapeIcon"}) {
+                                 "PlayerBar", "SettingsPages", "EmptyState", "Stickers", "ShapeIcon", "PlaylistCard",
+                                 "ImmersiveLyricsBar"}) {
             QTest::addRow("%s", type) << QString::fromLatin1(type);
         }
     }
@@ -3153,7 +3878,7 @@ private slots:
         const auto page = rig.show(QStringLiteral("HomeView"));
         QVERIFY(page);
         const std::function<int(QQuickItem *)> countCardsIn = [&](QQuickItem *item) {
-            int cards = QString::fromLatin1(item->metaObject()->className()).startsWith(QLatin1StringView("MediaCard_QMLTYPE"));
+            int cards = isMediaCard(item);
             for (QQuickItem *child : item->childItems()) {
                 cards += countCardsIn(child);
             }
@@ -3184,7 +3909,7 @@ private slots:
         // repeated items belong to their repeater, not to the page: they are
         // found down the visual tree
         const std::function<int(QQuickItem *)> countCardsIn = [&](QQuickItem *item) {
-            int cards = QString::fromLatin1(item->metaObject()->className()).startsWith(QLatin1StringView("MediaCard_QMLTYPE"));
+            int cards = isMediaCard(item);
             for (QQuickItem *child : item->childItems()) {
                 cards += countCardsIn(child);
             }
@@ -3229,7 +3954,7 @@ private slots:
             QVERIFY(page);
             const auto card = [&](const QString &title) {
                 return find(page.get(), [&](QQuickItem *item) {
-                    return isA(item, "MediaCard_QMLTYPE") && item->property("title").toString() == title
+                    return isMediaCard(item) && item->property("title").toString() == title
                         && item->isVisible();
                 });
             };
@@ -3650,6 +4375,126 @@ private slots:
         QCOMPARE(titleItem->property("trailingSymbol").toString(), QStringLiteral("arrow_upward"));
     }
 
+    void suggestedSongsEndAPlaylist()
+    {
+        Rig rig;
+        rig.settings.setPerformanceMode(true);
+        rig.session.setInitialLibraryLoader({});
+        rig.credentials.items.insert(CredentialStore::Account::Playback,
+                                     {QString::fromLatin1(OAuthFlow::kPlaybackClientId), QStringLiteral("refresh"),
+                                      OAuthFlow::kPlaybackAuthorizationVersion, QStringLiteral("login"), {}, {}});
+        rig.session.restoreSavedSessions();
+        const auto waiting = [&rig](QLatin1StringView name) {
+            return std::any_of(rig.core.pending.cbegin(), rig.core.pending.cend(),
+                               [&](const auto &call) { return call->name == name; });
+        };
+        QTRY_VERIFY(waiting(QLatin1StringView("connectStored")));
+        rig.core.take(QStringLiteral("connectStored"))->succeed(QStringLiteral("login"));
+        QTRY_VERIFY(rig.session.isConnected());
+
+        QList<Song> held;
+        for (int index = 0; index < 60; ++index) {
+            Song song;
+            song.uri = QStringLiteral("spotify:track:held%1").arg(index);
+            song.name = QStringLiteral("Held %1").arg(index);
+            held.append(song);
+        }
+        Playlist playlist;
+        playlist.id = QStringLiteral("mine");
+        playlist.uri = QStringLiteral("spotify:playlist:mine");
+        playlist.name = QStringLiteral("Mine");
+        playlist.isCollaborative = true;
+        rig.library.selectPlaylist(playlist);
+        rig.library.setPlaylistSongsForTesting(held);
+        const auto page = rig.show(QStringLiteral("PlaylistView"));
+        QVERIFY(page);
+        const auto items = page->findChildren<QQuickItem *>();
+        const auto found = std::find_if(items.cbegin(), items.cend(),
+                                        [](QQuickItem *item) { return item->property("nearsEnd").isValid(); });
+        QVERIFY(found != items.cend());
+        QQuickItem *list = *found;
+        auto *footer = list->property("footerItem").value<QQuickItem *>();
+        QVERIFY(footer);
+        const auto frames = [&rig] {
+            for (int frame = 0; frame < 4; ++frame) {
+                Rig::settle();
+                rig.render();
+            }
+        };
+        frames();
+        QVERIFY(!waiting(QLatin1StringView("suggestions")));
+        QVERIFY(!footer->isVisible());
+
+        const auto rowsStart = [&page] {
+            QList<qreal> starts;
+            QList<QQuickItem *> queue {page.get()};
+            for (qsizetype index = 0; index < queue.size(); ++index) {
+                QQuickItem *item = queue.at(index);
+                if (item->isVisible()) {
+                    queue.append(item->childItems());
+                    if (QLatin1StringView(item->metaObject()->className()).startsWith(QLatin1StringView("SongRow"))) {
+                        starts.append(item->mapToItem(page.get(), QPointF()).x());
+                    }
+                }
+            }
+            return starts;
+        };
+        QVERIFY(rowsStart().size() > 3);
+        QCOMPARE(rowsStart(), QList<qreal>(rowsStart().size(), 32.0));
+
+        const auto *shuffle = page->findChild<QQuickItem *>(QStringLiteral("shuffleButton"));
+        const auto *plus = page->findChild<QQuickItem *>(QStringLiteral("addSongsButton"));
+        QVERIFY(shuffle && plus && plus->isVisible());
+        QCOMPARE(plus->width(), plus->height());
+        QCOMPARE(plus->y(), shuffle->y());
+        QVERIFY(plus->x() > shuffle->x());
+
+        QVERIFY(QMetaObject::invokeMethod(list, "positionViewAtEnd"));
+        QTRY_VERIFY(waiting(QLatin1StringView("suggestions")));
+        QTRY_VERIFY(footer->isVisible());
+        const qreal height = footer->height();
+        QStringList tracks;
+        for (int index = 0; index < 8; ++index) {
+            tracks << QStringLiteral(R"({"type":"track","uri":"spotify:track:new%1","name":"New %1","artists":[{"name":"Artist"}]})").arg(index);
+        }
+        rig.core.take(QStringLiteral("suggestions"))->succeed(QStringLiteral(R"({"tracks":[%1]})").arg(tracks.join(u',')));
+        QTRY_COMPARE(rig.library.suggestedSongs()->count(), 5);
+        QVERIFY(QMetaObject::invokeMethod(list, "positionViewAtEnd"));
+        frames();
+        QCOMPARE(rowsStart(), QList<qreal>(rowsStart().size(), 32.0));
+        QCOMPARE(footer->height(), height);
+        QPointer<QQuickItem> add = itemNamed(footer, QStringLiteral("addSuggestedSong"));
+        QVERIFY(add);
+        QVERIFY(add->width() > add->height());
+        const QPoint place = middleOf(add);
+
+        QVERIFY(QMetaObject::invokeMethod(add, "clicked"));
+        QTRY_VERIFY(!rig.errors.message().isEmpty());
+        QVERIFY(!add->property("busy").toBool());
+
+        const Song first = rig.library.suggestedSongs()->songs().first();
+        rig.library.setPlaylistSongsForTesting(held + QList<Song> {first});
+        emit rig.library.songAddFinished(first.uri, playlist, true);
+        frames();
+        QCOMPARE(rig.library.suggestedSongs()->count(), 5);
+        QCOMPARE(rig.library.suggestedSongs()->songs().first().name, QStringLiteral("New 5"));
+        add = itemNamed(footer, QStringLiteral("addSuggestedSong"));
+        QVERIFY(add);
+        QCOMPARE(middleOf(add), place);
+
+        rig.library.setPlaylistFilterQuery(QStringLiteral("held 1"));
+        QVERIFY(!footer->isVisible());
+        rig.library.setPlaylistFilterQuery({});
+        QVERIFY(footer->isVisible());
+        playlist.isCollaborative = false;
+        playlist.id = QStringLiteral("theirs");
+        rig.library.selectPlaylist(playlist);
+        rig.library.setPlaylistSongsForTesting(held.mid(0, 2));
+        frames();
+        QVERIFY(!footer->isVisible());
+        QVERIFY(!waiting(QLatin1StringView("suggestions")));
+    }
+
     void playlistPlayButtonPlaysReversedOrder()
     {
         Rig rig;
@@ -3705,7 +4550,8 @@ private slots:
                                  "StyledSwitch", "RollingText", "PlayerBar", "LyricsPanel", "QueuePanel", "Sidebar",
                                  "PageHost", "HomeView", "SearchView", "ArtistView", "AlbumView", "PlaylistView", "PlaylistsView", "SavedSongsView", "LocalFilesView", "LocalTracksView", "StatsView", "StartupView",
                                  "SetupView", "CompactMeter", "MaterialShape", "ShapeIcon", "SquiggleRing", "WavyLine",
-                                 "LoadingSpinner", "ShapeButton", "WavyPill", "ToolbarButton", "PlayButton", "ScrollingText"}) {
+                                 "LoadingSpinner", "ShapeButton", "WavyPill", "ToolbarButton", "PlayButton", "ScrollingText",
+                                 "PlaylistCard", "ImmersiveLyricsBar"}) {
             QTest::newRow(type) << QString::fromLatin1(type);
         }
     }
@@ -3799,9 +4645,9 @@ private slots:
     }
 
     /// dragging a reorderable playlist with touch scrolls it instead of
-    /// activating mouse-only reordering, and pulling past an end stretches
-    /// contentItem while staying anchored at the bound
-    void touchScrollsReorderableSongListAndStretchesAtBounds()
+    /// activating mouse-only reordering, and pulling past an end bounces
+    /// back to the bound
+    void touchScrollsReorderableSongListAndBouncesAtBounds()
     {
         Rig rig;
         rig.settings.setPerformanceMode(false);
@@ -3828,10 +4674,7 @@ private slots:
         rig.render();
 
         auto *dropMarker = page->findChild<QQuickItem *>(QStringLiteral("reorderDropMarker"));
-        auto *overscroll = page->findChild<QObject *>(QStringLiteral("overscrollStretch"));
-        QVERIFY(dropMarker && overscroll);
-        auto *stretchTransform = overscroll->property("stretchTransform").value<QObject *>();
-        QVERIFY(stretchTransform);
+        QVERIFY(dropMarker);
 
         std::unique_ptr<QPointingDevice> touch(QTest::createTouchDevice(QInputDevice::DeviceType::TouchScreen));
         const qreal startY = page->property("contentY").toReal();
@@ -3860,7 +4703,7 @@ private slots:
         Rig::settle();
         QVERIFY(page->property("contentY").toReal() > startY + 20.0);
 
-        // return to the top bound and pull downward past it: content stretches
+        // return to the top bound and pull downward past it: content follows
         QMetaObject::invokeMethod(page.get(), "cancelFlick");
         const qreal topBound = page->property("originY").toReal() - page->property("topMargin").toReal();
         page->setProperty("contentY", topBound);
@@ -3872,13 +4715,155 @@ private slots:
             flushTouchFrame();
         }
         QVERIFY(page->property("verticalOvershoot").toReal() < 0.0);
-        QVERIFY(stretchTransform->property("yScale").toReal() > 1.0);
+        QVERIFY(page->property("contentY").toReal() < topBound - 20.0);
         QTest::touchEvent(rig.window.get(), touch.get()).release(0, QPoint(400, 460));
         if (rig.control) {
             rig.control->polishItems();
         }
         QTRY_COMPARE(page->property("verticalOvershoot").toReal(), 0.0);
-        QTRY_COMPARE(stretchTransform->property("yScale").toReal(), 1.0);
+        QTRY_COMPARE(page->property("contentY").toReal(), topBound);
+    }
+
+    void aTrackpadBouncesAListPastItsEnds()
+    {
+        Rig rig;
+        rig.settings.setPerformanceMode(false);
+        rig.settings.setReduceMotion(false);
+        QQmlComponent component(&rig.engine);
+        component.setData("import QtQuick\nimport Swiftify\nItem { width: 600; height: 600\n"
+                          "    property alias down: down; property alias downBounce: downBounce\n"
+                          "    property alias across: across; property alias acrossBounce: acrossBounce\n"
+                          "    ListView { id: down; width: 600; height: 300; model: 40; delegate: Item { width: 600; height: 50 }\n"
+                          "        OverscrollBounce { id: downBounce; target: down } }\n"
+                          "    ListView { id: across; y: 300; width: 600; height: 300; orientation: ListView.Horizontal; model: 40\n"
+                          "        delegate: Item { width: 100; height: 300 }\n"
+                          "        OverscrollBounce { id: acrossBounce; target: across } } }", QUrl());
+        std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        qobject_cast<QQuickItem *>(object.get())->setParentItem(rig.window->contentItem());
+        Rig::settle();
+        rig.render();
+        auto *down = object->property("down").value<QQuickItem *>();
+        const auto *content = down->property("contentItem").value<QQuickItem *>();
+        const auto *downBounce = object->property("downBounce").value<QObject *>();
+        const auto *acrossBounce = object->property("acrossBounce").value<QObject *>();
+        quint64 now = 1000;
+        const auto send = [&](QPointF at, Qt::ScrollPhase phase, QPoint moved) {
+            QWheelEvent event(at, at, moved, moved * 2, Qt::NoButton, Qt::NoModifier, phase, false,
+                              Qt::MouseEventSynthesizedBySystem);
+            now += 16;
+            event.setTimestamp(now);
+            QCoreApplication::sendEvent(rig.window.get(), &event);
+            if (rig.control) {
+                rig.control->polishItems();
+            }
+        };
+        const auto scroll = [&](QPointF at, Qt::ScrollPhase phase, QPoint moved) {
+            send(at, phase, moved);
+            QTest::qWait(16);
+        };
+        const auto shift = [](const QObject *bounce) { return bounce->property("shift").toPointF(); };
+        const auto contentY = [down] { return down->property("contentY").toReal(); };
+        const QPointF onDown(300, 150);
+        const QPointF onAcross(300, 450);
+        const qreal end = 40 * 50 - 300;
+
+        scroll(onDown, Qt::ScrollBegin, {});
+        for (int step = 0; step < 5; ++step) {
+            scroll(onDown, Qt::ScrollUpdate, {0, 12});
+        }
+        const qreal some = shift(downBounce).y();
+        QVERIFY2(some > 15 && some < 60, qPrintable(QString::number(some)));
+        QCOMPARE(contentY(), 0.0);
+        QVERIFY(qAbs(content->mapToItem(down, QPointF()).y() - some) < 0.01);
+        for (int step = 0; step < 10; ++step) {
+            scroll(onDown, Qt::ScrollUpdate, {0, 20});
+        }
+        const qreal more = shift(downBounce).y();
+        QVERIFY2(more > 1.5 * some && more < 260, qPrintable(QString::number(more)));
+        scroll(onDown, Qt::ScrollEnd, {});
+        qreal before = more;
+        while (shift(downBounce).y() != 0) {
+            QVERIFY(shift(downBounce).y() >= 0 && shift(downBounce).y() <= before);
+            before = shift(downBounce).y();
+            QTest::qWait(16);
+        }
+
+        scroll(onDown, Qt::ScrollBegin, {});
+        for (int step = 0; step < 4; ++step) {
+            scroll(onDown, Qt::ScrollUpdate, {0, 20});
+        }
+        QVERIFY(shift(downBounce).y() > 0);
+        for (int step = 0; step < 4; ++step) {
+            scroll(onDown, Qt::ScrollUpdate, {0, -20});
+        }
+        QVERIFY(std::abs(shift(downBounce).y()) < 0.5);
+        for (int step = 0; step < 6; ++step) {
+            scroll(onDown, Qt::ScrollUpdate, {0, -20});
+        }
+        QCOMPARE(shift(downBounce).y(), 0.0);
+        QVERIFY(contentY() > 50);
+        scroll(onDown, Qt::ScrollEnd, {});
+
+        for (const bool endBetween : {false, true}) {
+            down->setProperty("contentY", end - 400);
+            Rig::settle();
+            scroll(onDown, Qt::ScrollBegin, {});
+            for (int step = 1; step < 4; ++step) {
+                scroll(onDown, Qt::ScrollUpdate, {0, -20 * step});
+            }
+            if (endBetween) {
+                scroll(onDown, Qt::ScrollEnd, {});
+                scroll(onDown, Qt::ScrollBegin, {0, -60});
+            } else {
+                scroll(onDown, Qt::ScrollUpdate, {0, -60});
+            }
+            qreal most = 0;
+            bool arrived = false;
+            for (int step = 0; step < 18; ++step) {
+                send(onDown, Qt::ScrollMomentum, {0, -60 + 3 * step});
+                const qreal past = -shift(downBounce).y();
+                if (!arrived && past > 0) {
+                    arrived = true;
+                    QVERIFY(qAbs(contentY() - end) < 1);
+                }
+                QVERIFY(past >= 0);
+                most = std::max(most, past);
+                QTest::qWait(16);
+            }
+            QVERIFY(arrived);
+            QVERIFY2(most > 30 && most < 120, qPrintable(QString::number(most)));
+            for (int step = 0; step < 34; ++step) {
+                scroll(onDown, Qt::ScrollMomentum, {0, -4});
+            }
+            QCOMPARE(shift(downBounce).y(), 0.0);
+            QVERIFY(qAbs(contentY() - end) < 1);
+            scroll(onDown, Qt::ScrollEnd, {});
+        }
+
+        scroll(onAcross, Qt::ScrollBegin, {});
+        for (int step = 0; step < 10; ++step) {
+            scroll(onAcross, Qt::ScrollUpdate, {3, 14});
+        }
+        QCOMPARE(shift(acrossBounce), QPointF());
+        scroll(onAcross, Qt::ScrollEnd, {});
+        scroll(onAcross, Qt::ScrollBegin, {});
+        for (int step = 0; step < 10; ++step) {
+            scroll(onAcross, Qt::ScrollUpdate, {14, 3});
+        }
+        QVERIFY(shift(acrossBounce).x() > 40);
+        QCOMPARE(shift(acrossBounce).y(), 0.0);
+        scroll(onAcross, Qt::ScrollEnd, {});
+        QTRY_COMPARE(shift(acrossBounce), QPointF());
+
+        rig.settings.setReduceMotion(true);
+        scroll(onAcross, Qt::ScrollBegin, {});
+        for (int step = 0; step < 5; ++step) {
+            scroll(onAcross, Qt::ScrollUpdate, {20, 0});
+        }
+        QCOMPARE(shift(acrossBounce), QPointF());
+        QCOMPARE(object->property("across").value<QQuickItem *>()->property("contentX").toReal(), 0.0);
+        scroll(onAcross, Qt::ScrollEnd, {});
     }
 
     void queuePanelUpdatesInPlaceAndRevealsClearOnFocus()

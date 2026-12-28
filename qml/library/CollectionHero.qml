@@ -32,10 +32,13 @@ Item {
     property string title
     property string fallbackKey: title
     property string description
+    property list<string> descriptionLinks
     property string facts
     property real titleSize: 34
     property alias actions: actionSlot.data
     property alias artwork: artworkSlot.data
+    signal descriptionLinkChosen(int index)
+
     readonly property real sideArtworkSpace: width - 2 * Appearance.sizes.pageMargin - 24 - 220
     readonly property bool stacked: sideArtworkSpace < 160
     readonly property real artworkSize: stacked ? Math.min(176, (width - 2 * Appearance.sizes.pageMargin) * 0.5)
@@ -67,7 +70,11 @@ Item {
         readonly property bool awaitingFlight: UiState.heroTarget === artworkBox
         readonly property bool ready: artworkSlot.children.length > 0 || cover.ready
 
-        Component.onCompleted: UiState.claimHero(artworkBox)
+        Component.onCompleted: {
+            if (UiState.claimHero(artworkBox)) {
+                cover.standInSize = UiState.heroBaseSize
+            }
+        }
 
         Binding {
             target: UiState
@@ -99,6 +106,7 @@ Item {
             source: root.artworkUrl
             fallbackKey: root.fallbackKey
             circular: root.circular
+            standInSize: 24
         }
 
         Item {
@@ -159,13 +167,22 @@ Item {
         }
 
         StyledText {
+            id: descriptionText
             width: parent.width
             visible: root.description.length > 0
             text: root.description
-            maximumLineCount: 3
-            wrapMode: Text.Wrap
+            maximumLineCount: root.descriptionLinks.length > 0 ? 1 : 3
+            wrapMode: root.descriptionLinks.length > 0 ? Text.NoWrap : Text.Wrap
             elide: Text.ElideRight
             color: Appearance.colors.onSurfaceVariant
+
+            ArtistLinks {
+                anchors.fill: parent
+                names: root.descriptionLinks
+                font: descriptionText.font
+                color: descriptionText.color
+                onChosen: (index) => root.descriptionLinkChosen(index)
+            }
         }
 
         // the facts, a chip each

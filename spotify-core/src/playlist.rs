@@ -144,7 +144,7 @@ impl Listener {
 
 /// each track's details by its uri. episodes and local files are left out,
 /// as the web api path leaves them out
-pub(crate) async fn track_metadata(
+async fn track_metadata(
     session: &Session,
     uris: &[String],
 ) -> Result<HashMap<String, TrackPayload>, String> {
@@ -198,6 +198,21 @@ pub(crate) async fn track_metadata(
     Ok(tracks)
 }
 
+pub(crate) async fn tracks_json(session: &Session, uris: &[String]) -> Result<String, String> {
+    let found = track_metadata(session, uris).await?;
+    let tracks = uris
+        .iter()
+        .filter_map(|uri| found.get(uri).cloned())
+        .collect();
+    serde_json::to_string(&TracksPayload { tracks })
+        .map_err(|error| format!("failed to encode the songs: {error}"))
+}
+
+#[derive(Serialize)]
+struct TracksPayload {
+    tracks: Vec<TrackPayload>,
+}
+
 #[derive(Serialize)]
 struct PagePayload {
     items: Vec<ItemPayload>,
@@ -209,7 +224,7 @@ struct ItemPayload {
 }
 
 #[derive(Clone, Serialize)]
-pub(crate) struct TrackPayload {
+struct TrackPayload {
     #[serde(rename = "type")]
     kind: &'static str,
     uri: String,

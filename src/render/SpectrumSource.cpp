@@ -30,10 +30,8 @@ namespace swiftify {
 
 namespace {
 SpectrumSource *s_instance = nullptr;
-/// a pass of the loading pulse and the rest after it: 1.25 s of sweep and a
-/// short wait for bars, a quicker run down a ring's sides and a longer one
-/// (SpectrumItem)
-constexpr double kLoadingCycleSeconds = 1.6;
+/// a pass of the loading pulse and the rest after it (SpectrumItem)
+constexpr double kLoadingCycleSeconds = 1.3;
 }
 
 SpectrumSource::SpectrumSource(PlaybackCore *core, PlaybackController *player, QObject *parent)

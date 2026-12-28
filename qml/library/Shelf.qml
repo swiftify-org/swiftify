@@ -95,7 +95,7 @@ Column {
                 delegate: root.delegate
                 ScrollBar.horizontal: StyledScrollBar {}
 
-                OverscrollStretch { target: row }
+                OverscrollBounce { target: row }
 
                 // back where it was; what it reports before then is its start
                 property bool restored: false

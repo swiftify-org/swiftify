@@ -22,6 +22,7 @@
 #include <QList>
 #include <QMetaType>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
 
@@ -60,6 +61,7 @@ struct Album {
     Q_PROPERTY(int songCount MEMBER songCount FINAL)
     Q_PROPERTY(QString uri MEMBER uri FINAL)
     Q_PROPERTY(bool valid READ isValid FINAL)
+    Q_PROPERTY(QStringList artistLinks READ artistLinks FINAL)
 
 public:
     QString id;
@@ -69,9 +71,11 @@ public:
     QString releaseDate;
     int songCount = 0;
     QString uri;
+    QList<Artist> artistItems;
 
     bool isValid() const { return !id.isEmpty(); }
     bool operator==(const Album &) const = default;
+    QStringList artistLinks() const;
 };
 
 /// one occurrence of a track. two songs with the same uri are still different
@@ -97,6 +101,7 @@ struct Song {
     /// a local file that carries a video track
     Q_PROPERTY(bool isVideo MEMBER isVideo FINAL)
     Q_PROPERTY(QString shareUrl READ shareUrl FINAL)
+    Q_PROPERTY(QStringList artistLinks READ artistLinks FINAL)
 
 public:
     Song();
@@ -133,6 +138,7 @@ public:
     QString shareUrl() const;
     /// the album to open from this song, when spotify told us enough
     Album albumDestination() const;
+    QStringList artistLinks() const;
     Artist primaryArtist() const { return artistItems.isEmpty() ? Artist {} : artistItems.first(); }
     /// a copy that counts as a new occurrence
     Song freshInstance() const;

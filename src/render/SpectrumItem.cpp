@@ -407,8 +407,8 @@ void SpectrumItem::retarget()
     if (m_loading) {
         // bars sweep across and wait a moment; a ring pulses down both sides
         // at once, then waits longer, so it reads as a breath round the cover
-        next = m_style.radial ? spectrum::ringLoadingPulse(count, source->loadingPhase(), 0.45f)
-                              : spectrum::loadingPulse(count, source->loadingPhase(), 0.22f);
+        next = m_style.radial ? spectrum::ringLoadingPulse(count, source->loadingPhase(), 0.18f)
+                              : spectrum::loadingPulse(count, source->loadingPhase(), 0.05f);
     } else if (!m_active || !source) {
         // paused: aim every bar at rest, and let them fall there.
         next = QList<float>(count, 0.0f);

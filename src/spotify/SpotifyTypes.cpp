@@ -32,6 +32,18 @@ quint64 nextInstanceId()
     return ++counter;
 }
 
+QStringList linksOf(const QString &shown, const QList<Artist> &items)
+{
+    QStringList names;
+    for (const Artist &artist : items) {
+        names.append(artist.name);
+    }
+    if (names.join(QStringLiteral(", ")) == shown) {
+        return names;
+    }
+    return shown.isEmpty() ? QStringList {} : QStringList {shown};
+}
+
 } // namespace
 
 QJsonObject Artist::toJson() const
@@ -52,6 +64,16 @@ Artist Artist::fromJson(const QJsonObject &object)
         QUrl(object.value(QStringLiteral("artworkURL")).toString()),
         object.value(QStringLiteral("uri")).toString(),
     };
+}
+
+QStringList Album::artistLinks() const
+{
+    return linksOf(artists, artistItems);
+}
+
+QStringList Song::artistLinks() const
+{
+    return uri.startsWith(QLatin1StringView("spotify:track:")) ? linksOf(artists, artistItems) : QStringList {};
 }
 
 Song::Song()
@@ -86,6 +108,7 @@ Album Song::albumDestination() const
     album.id = albumId;
     album.name = albumName;
     album.artists = artists;
+    album.artistItems = artistItems;
     album.artworkUrl = artworkUrl;
     album.uri = albumUri.isEmpty() ? QStringLiteral("spotify:album:") + albumId : albumUri;
     return album;

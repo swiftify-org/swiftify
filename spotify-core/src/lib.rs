@@ -50,6 +50,7 @@ pub mod local;
 mod output;
 mod playlist;
 mod spectrum;
+mod suggestions;
 #[cfg(target_os = "windows")]
 mod windows_priority;
 
@@ -1168,6 +1169,14 @@ impl SpotifyCore {
         artist::artist_top_tracks_json(&self.session()?, &artist_uri).await
     }
 
+    pub async fn suggested_tracks_json(
+        &self,
+        sources: String,
+        seen: String,
+    ) -> Result<String, String> {
+        suggestions::suggested_tracks_json(&self.session()?, &sources, &seen).await
+    }
+
     pub fn spectrum_levels(&self) -> Vec<f32> {
         self.spectrum.levels()
     }
@@ -1747,6 +1756,21 @@ mod tests {
             core.artist_top_tracks_json("spotify:artist:4tZwfgrHOc3mvqYlEYSvVi".to_owned())
                 .await
                 .unwrap_err(),
+            "not connected to spotify"
+        );
+    }
+
+    #[tokio::test]
+    async fn suggestions_are_read_through_the_session() {
+        let core = SpotifyCore::new();
+
+        assert_eq!(
+            core.suggested_tracks_json(
+                "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M".to_owned(),
+                String::new()
+            )
+            .await
+            .unwrap_err(),
             "not connected to spotify"
         );
     }

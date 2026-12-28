@@ -25,13 +25,80 @@
 #include <QPainterPath>
 #include <QDir>
 #include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QTemporaryDir>
 #include <QUrlQuery>
 #include <QTest>
+#include <QTimer>
 
+#include <cstring>
 #include <random>
 
 using namespace swiftify;
+
+namespace {
+
+class ImageReply : public QNetworkReply {
+    Q_OBJECT
+
+public:
+    ImageReply(const QNetworkRequest &request, int status, NetworkError error, QByteArray body, QObject *parent)
+        : QNetworkReply(parent)
+        , m_body(std::move(body))
+    {
+        setRequest(request);
+        setUrl(request.url());
+        if (status > 0) {
+            setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
+        }
+        if (error != NoError) {
+            setError(error, QStringLiteral("failed"));
+        }
+        open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+        QTimer::singleShot(0, this, [this] {
+            setFinished(true);
+            emit finished();
+        });
+    }
+
+    void abort() override {}
+    bool isSequential() const override { return true; }
+    qint64 bytesAvailable() const override { return m_body.size() + QIODevice::bytesAvailable(); }
+
+protected:
+    qint64 readData(char *data, qint64 maximum) override
+    {
+        const qint64 count = std::min<qint64>(maximum, m_body.size());
+        std::memcpy(data, m_body.constData(), size_t(count));
+        m_body.remove(0, count);
+        return count;
+    }
+
+private:
+    QByteArray m_body;
+};
+
+class ImageServer : public QNetworkAccessManager {
+    Q_OBJECT
+
+public:
+    struct Answer {
+        int status = 200;
+        QNetworkReply::NetworkError error = QNetworkReply::NoError;
+        QByteArray body;
+    };
+    QList<Answer> answers;
+    int requests = 0;
+
+protected:
+    QNetworkReply *createRequest(Operation, const QNetworkRequest &request, QIODevice *) override
+    {
+        const Answer answer = answers.at(std::min<qsizetype>(requests++, answers.size() - 1));
+        return new ImageReply(request, answer.status, answer.error, answer.body, this);
+    }
+};
+
+}
 
 /// PlaylistCoverArt's rules: ten designs from any palette, a crop that never
 /// leaves a gap, and a jpeg that always fits spotify's 256 kB.
@@ -233,6 +300,37 @@ private slots:
         QCOMPARE(crop.width(), crop.height());
         // centred, it is the middle of the image
         QCOMPARE(covers::cropRect(image, viewport, 1, {0, 0}), covers::centredSquare(image));
+    }
+
+    void aCoverThatFailedIsFetchedAgain()
+    {
+        QImage photo(64, 64, QImage::Format_ARGB32_Premultiplied);
+        photo.fill(QColor("#28518a"));
+        QByteArray png;
+        QBuffer buffer(&png);
+        QVERIFY(buffer.open(QIODevice::WriteOnly) && photo.save(&buffer, "PNG"));
+
+        ImageServer server;
+        ArtworkCache cache(&server);
+        server.answers = {{0, QNetworkReply::RemoteHostClosedError, {}},
+                          {200, QNetworkReply::OperationCanceledError, png.left(png.size() / 2)},
+                          {200, QNetworkReply::NoError, png}};
+        QImage loaded;
+        int answered = 0;
+        cache.image(QUrl(QStringLiteral("https://img.test/cover")), 64, [&](const QImage &image) {
+            ++answered;
+            loaded = image;
+        });
+        QTRY_COMPARE(answered, 1);
+        QCOMPARE(loaded, photo);
+        QCOMPARE(server.requests, 3);
+
+        server.requests = 0;
+        server.answers = {{404, QNetworkReply::ContentNotFoundError, {}}};
+        bool missing = false;
+        cache.image(QUrl(QStringLiteral("https://img.test/none")), 64, [&](const QImage &image) { missing = image.isNull(); });
+        QTRY_VERIFY(missing);
+        QCOMPARE(server.requests, 1);
     }
 
     void aNoisyPhotoStillFits()

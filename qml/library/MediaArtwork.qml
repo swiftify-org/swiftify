@@ -92,7 +92,7 @@ Item {
         border.color: Qt.rgba(1, 1, 1, 0.18)
         opacity: root.hovered ? 1 : 0
         scale: root.hovered ? 1 : 0.82
-        visible: opacity > 0
+        visible: opacity > 0 && root.badgeSymbol.length > 0
 
         Behavior on opacity {
             NumberAnimation { duration: Appearance.duration(160); easing.type: Easing.OutCubic }

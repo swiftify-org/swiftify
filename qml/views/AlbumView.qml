@@ -45,6 +45,8 @@ SongListPage {
         kind: "ALBUM"
         title: root.album.name
         description: root.album.artists
+        descriptionLinks: root.album.artistLinks
+        onDescriptionLinkChosen: (index) => Library.goToAlbumArtist(root.album, index)
         facts: Format.joined([root.album.releaseDate, Format.songCount(Library.albumSongs.count), Format.totalDuration(Library.albumSongs.totalDurationMs)], "  •  ")
 
         actions: [

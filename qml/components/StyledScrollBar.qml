@@ -32,6 +32,13 @@ T.ScrollBar {
     visible: policy !== T.ScrollBar.AlwaysOff && size < 1
     hoverEnabled: true
 
+    Component.onCompleted: {
+        const page = parent as Flickable
+        if (vertical && page && page.topMargin > 0) {
+            page.contentY = page.originY - page.topMargin
+        }
+    }
+
     contentItem: Rectangle {
         radius: Appearance.rounding.full
         color: root.pressed ? Appearance.colors.onSurface : Appearance.colors.onSurfaceVariant

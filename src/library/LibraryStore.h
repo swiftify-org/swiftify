@@ -103,7 +103,7 @@ class LibraryStore : public QObject {
     Q_PROPERTY(swiftify::Playlist selectedPlaylist READ selectedPlaylist NOTIFY selectedPlaylistChanged FINAL)
     Q_PROPERTY(bool selectedPlaylistEditable READ isSelectedPlaylistEditable NOTIFY selectedPlaylistChanged FINAL)
     Q_PROPERTY(swiftify::Album currentAlbum READ currentAlbum NOTIFY destinationChanged FINAL)
-    Q_PROPERTY(swiftify::Artist currentArtist READ currentArtist NOTIFY destinationChanged FINAL)
+    Q_PROPERTY(swiftify::Artist currentArtist READ currentArtist NOTIFY currentArtistChanged FINAL)
     Q_PROPERTY(bool canGoBack READ canGoBack NOTIFY destinationChanged FINAL)
     /// how many destinations back goes through; the page host keeps one
     /// page for each, so going back shows the page as it was left
@@ -146,6 +146,12 @@ class LibraryStore : public QObject {
     /// the first eight, which is what the search page shows
     Q_PROPERTY(swiftify::SongListModel *searchHistoryPreview READ searchHistoryPreview CONSTANT FINAL)
 
+    Q_PROPERTY(swiftify::SongListModel *foundSongs READ foundSongs CONSTANT FINAL)
+    Q_PROPERTY(QString songFinderQuery READ songFinderQuery WRITE setSongFinderQuery NOTIFY songFinderChanged FINAL)
+    Q_PROPERTY(bool findingSongs READ isFindingSongs NOTIFY loadingChanged FINAL)
+    Q_PROPERTY(swiftify::SongListModel *suggestedSongs READ suggestedSongs CONSTANT FINAL)
+    Q_PROPERTY(bool suggestingSongs READ isSuggestingSongs NOTIFY loadingChanged FINAL)
+
     Q_PROPERTY(int savedRevision READ savedRevision NOTIFY savedChanged FINAL)
     /// how many songs are saved, before their list has loaded too; -1 unknown
     Q_PROPERTY(int savedSongTotal READ savedSongTotal NOTIFY savedSongTotalChanged FINAL)
@@ -157,6 +163,7 @@ class LibraryStore : public QObject {
     Q_PROPERTY(bool searching READ isSearching NOTIFY loadingChanged FINAL)
     Q_PROPERTY(bool loadingArtist READ isLoadingArtist NOTIFY loadingChanged FINAL)
     Q_PROPERTY(bool savingPlaylist READ isSavingPlaylist NOTIFY loadingChanged FINAL)
+    Q_PROPERTY(QString startingPlaylistId READ startingPlaylistId NOTIFY loadingChanged FINAL)
 
 public:
     /// LocalFiles is the grid of playlists made on this computer, opening on
@@ -229,6 +236,13 @@ public:
     SongListModel *searchHistory() const { return m_searchHistory; }
     SongListModel *searchHistoryPreview() const { return m_searchHistoryPreview; }
 
+    SongListModel *foundSongs() const { return m_foundSongs; }
+    QString songFinderQuery() const { return m_songFinderQuery; }
+    void setSongFinderQuery(const QString &query);
+    SongListModel *suggestedSongs() const { return m_suggestedSongs; }
+    bool isSuggestingSongs() const { return m_suggestingSongs; }
+    bool isFindingSongs() const { return m_findingSongs; }
+
     int savedRevision() const { return m_savedRevision; }
     int savedSongTotal() const { return m_hasLoadedSavedSongs ? m_savedSongs->count() : m_savedSongTotal; }
 
@@ -239,6 +253,7 @@ public:
     bool isSearching() const { return m_searching; }
     bool isLoadingArtist() const { return m_loadingArtist; }
     bool isSavingPlaylist() const { return m_savingPlaylist; }
+    QString startingPlaylistId() const { return m_startingPlaylistId; }
 
     QList<Playlist> editablePlaylistList() const;
 
@@ -261,7 +276,8 @@ public:
     Q_INVOKABLE void selectAlbum(const swiftify::Album &album);
     Q_INVOKABLE void selectArtist(const swiftify::Artist &artist);
     Q_INVOKABLE void goToAlbum(const swiftify::Song &song);
-    Q_INVOKABLE void goToArtist(const swiftify::Song &song);
+    Q_INVOKABLE void goToArtist(const swiftify::Song &song, int index = 0);
+    Q_INVOKABLE void goToAlbumArtist(const swiftify::Album &album, int index);
     Q_INVOKABLE void goBack();
 
     // --- library ---------------------------------------------------------------------
@@ -273,7 +289,13 @@ public:
     Q_INVOKABLE QVariantList editablePlaylists() const;
     Q_INVOKABLE void clearSearchHistory();
     Q_INVOKABLE void retryLoadingPlaylists();
+    Q_INVOKABLE void playPlaylist(const swiftify::Playlist &playlist);
     Q_INVOKABLE void addToPlaylist(const swiftify::Song &song, const swiftify::Playlist &playlist);
+    Q_INVOKABLE bool playlistHolds(const QString &uri) const;
+    Q_INVOKABLE void suggestSongs();
+    Q_INVOKABLE void closeSongFinder();
+    Q_INVOKABLE void loadSuggestedSongs();
+    Q_INVOKABLE void refreshSuggestedSongs();
     Q_INVOKABLE void removeFromPlaylist(const swiftify::Song &song, const swiftify::Playlist &playlist);
     Q_INVOKABLE void removeFromSelectedPlaylist(const swiftify::Song &song);
     /// moves `count` rows starting at `from` to before row `to`, in the open
@@ -296,6 +318,7 @@ public:
 
 signals:
     void destinationChanged();
+    void currentArtistChanged();
     void selectedPlaylistChanged();
     void profileChanged();
     void pinsChanged();
@@ -306,6 +329,8 @@ signals:
     void savedSongTotalChanged();
     void loadingChanged();
     void playlistSaveFinished(bool ok);
+    void songFinderChanged();
+    void songAddFinished(const QString &uri, const swiftify::Playlist &playlist, bool ok);
     void playlistDeleted(const QString &id);
 
 private:
@@ -318,6 +343,10 @@ private:
         Playlist playlist;
 
         bool operator==(const Destination &other) const;
+    };
+    struct Suggestions {
+        QList<Song> next;
+        QStringList seen;
     };
     struct ArtistDetail {
         QList<Song> topSongs;
@@ -344,6 +373,8 @@ private:
     /// the open playlist's songs again, once a playlist made here or the
     /// files it holds changed
     void refreshLocalPlaylist();
+    QList<Song> withFiles(const QString &playlistId, const QList<Song> &songs) const;
+    void placeFiles(const QString &playlistId, const QList<Song> &songs);
     void removeFromLocalPlaylist(const Song &song, const Playlist &playlist);
     void deleteLocalPlaylist(const Playlist &playlist);
 
@@ -354,12 +385,26 @@ private:
     /// a save or removal before the list has loaded
     void adjustSavedSongTotal(int delta);
     QCoro::Task<> loadSavedStatuses(QList<Song> songs);
+    QCoro::Task<QList<Song>> fetchPlaylistSongs(Playlist playlist, CancelToken token);
     QCoro::Task<> runPlaylistLoad(Playlist playlist, CancelToken token);
+    QCoro::Task<> runPlaylistStart(Playlist playlist, CancelToken token);
+    void setStartingPlaylist(const QString &id);
+    QStringList suggestionSources() const;
+    QCoro::Task<QList<Song>> fetchSuggestions(QStringList sources, QStringList seen, CancelToken token);
+    QList<Song> takeSuggestions(Suggestions &suggestions, int count) const;
+    QCoro::Task<> runSuggestions(QStringList sources, CancelToken token);
+    void showSuggestions();
+    QCoro::Task<> runSuggestedSongs(QStringList sources, CancelToken token);
+    void replaceAddedSuggestions();
+    void clearSuggestedSongs();
+    QCoro::Task<> runSongFinder(QString query, CancelToken token);
     QCoro::Task<> runAlbumLoad(Album album, CancelToken token);
     QCoro::Task<> runArtistLoad(Artist artist, CancelToken token);
+    QCoro::Task<> runArtistPicture(Artist artist, CancelToken token);
     QCoro::Task<> runSearch(QString query, CancelToken token);
     QCoro::Task<> runToggleSaved(Song song, bool shouldSave, quint64 generation);
-    QCoro::Task<> runSongNavigation(Song song, bool toAlbum);
+    QCoro::Task<> runSongNavigation(Song song, bool toAlbum, int artistIndex);
+    QCoro::Task<> runAlbumArtistNavigation(Album album);
     QCoro::Task<> runLinkNavigation(SpotifyLink link, CancelToken token);
     QCoro::Task<> runAdd(Song song, Playlist playlist);
     QCoro::Task<> runRemove(Song song, Playlist playlist);
@@ -373,6 +418,7 @@ private:
     Settings *m_settings;
     ErrorCenter *m_errors;
     LocalLibrary *m_localFiles = nullptr;
+    PlaybackController *m_player = nullptr;
 
     Destination m_destination;
     QList<Destination> m_history;
@@ -410,6 +456,15 @@ private:
     SongListModel *m_searchHistory;
     SongListModel *m_searchHistoryPreview;
 
+    SongListModel *m_foundSongs;
+    QString m_songFinderQuery;
+    QList<Song> m_shownSuggestions;
+    Suggestions m_finderSuggestions;
+
+    SongListModel *m_suggestedSongs;
+    Suggestions m_pageSuggestions;
+    QString m_suggestedFor;
+
     QSet<QString> m_savedUris;
     QSet<QString> m_pendingSavedUris;
     int m_savedRevision = 0;
@@ -426,16 +481,24 @@ private:
     bool m_searching = false;
     bool m_loadingArtist = false;
     bool m_savingPlaylist = false;
+    bool m_findingSongs = false;
+    bool m_suggestingSongs = false;
+    QString m_startingPlaylistId;
 
     RecentlyOpened<QList<Song>> m_openedPlaylists {8};
     /// the playlists' and saved songs' last loaded lists, kept across restarts
     SongListCache m_songListCache {paths::cacheDirectory() + QStringLiteral("/song-lists")};
     RecentlyOpened<QList<Song>> m_openedAlbums {8};
     RecentlyOpened<ArtistDetail> m_openedArtists {8};
+    RecentlyOpened<QUrl> m_artistPictures {64};
 
     TaskSlot m_songLoad;
     TaskSlot m_artistLoad;
+    TaskSlot m_artistPicture;
     TaskSlot m_search;
+    TaskSlot m_playlistStart;
+    TaskSlot m_songFinder;
+    TaskSlot m_suggestedSongsLoad;
 };
 
 } // namespace swiftify

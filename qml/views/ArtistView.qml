@@ -53,7 +53,7 @@ Flickable {
         topPadding: 3 + Appearance.sizes.topBarHeight
     }
 
-    OverscrollStretch { target: root }
+    OverscrollBounce { target: root }
 
     Column {
         id: column

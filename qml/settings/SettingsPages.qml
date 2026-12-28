@@ -389,7 +389,7 @@ Item {
                 symbol: "language"
 
                 ConfigSelection {
-                    text: qsTr("Interface language")
+                    text: qsTr("Language")
                     objectName: "languageSelection"
                     currentIndex: ["system", "en", "ru", "de"].indexOf(Settings.language)
                     segments: [

@@ -47,6 +47,7 @@ Item {
 
     readonly property real textWidth: Math.ceil(sample.implicitWidth)
     readonly property real textHeight: Math.ceil(sample.implicitHeight)
+    readonly property real textX: slider.x
     readonly property bool overflows: root.width > 0 && root.textWidth > root.width
     readonly property bool shouldScroll: root.overflows && root.running && root.visible && !Appearance.reduceMotion
     readonly property real scrollDistance: root.textWidth + root.spacing

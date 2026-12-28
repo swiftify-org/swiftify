@@ -188,7 +188,7 @@ iconShape: "bun"
         clip: true
         model: 1 + maker.designCount
 
-        OverscrollStretch { target: carousel }
+        OverscrollBounce { target: carousel }
 
         delegate: Tile {
             id: tile

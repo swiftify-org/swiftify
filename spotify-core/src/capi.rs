@@ -473,6 +473,11 @@ async_call!(
         core.artist_top_tracks_json(artist_uri).await
     }
 );
+async_call!(
+    swiftify_core_suggested_tracks_json(sources, seen) => |core| {
+        core.suggested_tracks_json(sources, seen).await
+    }
+);
 
 /// what a music file's tags say, as json (crate::local::LocalTags), or null
 /// with `*error` set. an embedded cover is written into `artwork_dir`. it
